@@ -151,8 +151,12 @@ async function scrollToActiveQueue(behavior: ScrollBehavior = "auto") {
   const container = queueSectionEl.value;
   const list = queueListEl.value;
   if (!container || !list) return;
-  const headerHeight = queueHeaderEl.value?.offsetHeight ?? 0;
-  const targetTop = Math.max(0, list.offsetTop - headerHeight - 4);
+  const isStickyHeader =
+    queueHeaderEl.value?.classList.contains("lt-queue-header") ?? false;
+  const headerHeight = isStickyHeader
+    ? (queueHeaderEl.value?.offsetHeight ?? 0) + 4
+    : 8;
+  const targetTop = Math.max(0, list.offsetTop - headerHeight);
   if (typeof container.scrollTo === "function") {
     container.scrollTo({ top: targetTop, behavior });
   } else {
@@ -2546,11 +2550,8 @@ function handleDragEnd() {
 }
 
 .lt-queue-caption-row {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  background: #0f0f0f;
-  padding: 4px 2px;
+  padding: 2px 4px 6px;
+  border-bottom: 1px solid #1f1f1f;
   display: flex;
   align-items: center;
   justify-content: space-between;
