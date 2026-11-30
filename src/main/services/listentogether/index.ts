@@ -391,6 +391,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
   private favoriteRooms: FavoriteRoomEntry[] = [];
   private recentRooms: FavoriteRoomEntry[] = [];
   private friends: FriendEntry[] = [];
+  private pendingFriendRemovals: string[] = [];
   private pendingFriendRequests: FriendRequestUI[] = [];
   private sentFriendRequestPeerIds = new Set<string>();
   private friendProbeInFlight = false;
@@ -455,6 +456,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
   private hostKeypair: Ed25519Keypair | null = null;
   private roomOwnerPubKey: string | null = null;
   private pendingMigrationResolve: ((inviteUrl: string | null) => void) | null = null;
+  private pendingMigrationTargetPeerId: string | null = null;
   private roomState: RoomState | null = null;
   private roomSalt: Buffer | null = null;
   private roomInviteToken: Buffer | null = null;
@@ -1219,14 +1221,28 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
       endForAll,
     });
     if (!endForAll && this.sessionMode === "host" && this.hostPeers.size > 0) {
-      const successor = this.pickMigrationSuccessor();
-      if (successor) {
+      const candidates = this.pickMigrationCandidates();
+      for (const candidate of candidates) {
+        if (this.sessionMode !== "host" || !this.hostPeers.has(candidate)) {
+          continue;
+        }
         try {
-          await this.initiateHostMigration(successor, "host-left", false);
+          const migrated = await this.initiateHostMigration(
+            candidate,
+            "host-left",
+            false,
+          );
+          if (migrated || this.sessionMode !== "host") {
+            break;
+          }
         } catch (err) {
-          this.logger.warn?.("Host migration during leave failed; ending room", {
-            error: err instanceof Error ? err.message : String(err),
-          });
+          this.logger.warn?.(
+            "Host migration candidate failed during leave; trying next",
+            {
+              candidate,
+              error: err instanceof Error ? err.message : String(err),
+            },
+          );
         }
       }
     }
@@ -1524,6 +1540,21 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
         return { ok: true };
       }
 
+      case "shuffleQueue": {
+        this.handleShuffleQueue(command.scope);
+        return { ok: true };
+      }
+
+      case "clearQueue": {
+        this.handleClearQueue();
+        return { ok: true };
+      }
+
+      case "clearPeerTracks": {
+        this.handleClearPeerTracks(command.targetPeerId);
+        return { ok: true };
+      }
+
       case "jumpToTrack": {
         this.handleJumpToTrack(command.target, command.entryId);
         return { ok: true };
@@ -1677,6 +1708,13 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
               ),
           )
           .slice(0, 5)
+      : [];
+    const rawPendingRemovals =
+      this.configStore.get("listenTogether.pendingFriendRemovals");
+    this.pendingFriendRemovals = Array.isArray(rawPendingRemovals)
+      ? rawPendingRemovals.filter(
+          (id): id is string => typeof id === "string" && id.length > 0,
+        )
       : [];
     const rawFriends =
       (cfg as { friends?: unknown } | undefined)?.friends ??
@@ -1995,6 +2033,43 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
     );
   }
 
+  private savePendingFriendRemovals(): void {
+    this.configStore.set(
+      "listenTogether.pendingFriendRemovals",
+      this.pendingFriendRemovals,
+    );
+  }
+
+  private clearPendingFriendRemoval(pubKeyB64: string): void {
+    if (!this.pendingFriendRemovals.includes(pubKeyB64)) return;
+    this.pendingFriendRemovals = this.pendingFriendRemovals.filter(
+      (id) => id !== pubKeyB64,
+    );
+    this.savePendingFriendRemovals();
+  }
+
+  private flushPendingFriendRemovals(peerIds: readonly string[]): void {
+    if (this.sessionMode === "none" || this.pendingFriendRemovals.length === 0) {
+      return;
+    }
+    const selfPeerId = this.getSelfPeerId();
+    const present = new Set(peerIds);
+    const toSend = this.pendingFriendRemovals.filter((id) => present.has(id));
+    if (toSend.length === 0) return;
+    for (const targetPeerId of toSend) {
+      this.sendFriendAppMessage(targetPeerId, {
+        type: "FRIEND_REMOVE",
+        targetPeerId,
+        fromPeerId: selfPeerId,
+      });
+    }
+    const sentSet = new Set(toSend);
+    this.pendingFriendRemovals = this.pendingFriendRemovals.filter(
+      (id) => !sentSet.has(id),
+    );
+    this.savePendingFriendRemovals();
+  }
+
   private upsertFriend(entry: {
     pubKeyB64: string;
     displayName: string;
@@ -2015,6 +2090,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
       updated,
       ...this.friends.filter((f) => f.pubKeyB64 !== entry.pubKeyB64),
     ];
+    this.clearPendingFriendRemoval(entry.pubKeyB64);
     this.saveFriends();
   }
 
@@ -2066,6 +2142,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
     if (this.friends.some((f) => f.pubKeyB64 === targetPeerId)) {
       return { ok: true };
     }
+    this.flushPendingFriendRemovals([targetPeerId]);
     this.sentFriendRequestPeerIds.add(targetPeerId);
     this.sendFriendAppMessage(targetPeerId, {
       type: "FRIEND_REQUEST",
@@ -2133,12 +2210,20 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
     this.sentFriendRequestPeerIds.delete(pubKeyB64);
     if (existed) {
       this.saveFriends();
-      if (this.sessionMode !== "none") {
+      const reachableInRoom =
+        (this.sessionMode === "host" && this.hostPeers.has(pubKeyB64)) ||
+        (this.sessionMode === "guest" &&
+          this.guestMembers.some((m) => m.peerId === pubKeyB64));
+      if (reachableInRoom) {
         this.sendFriendAppMessage(pubKeyB64, {
           type: "FRIEND_REMOVE",
           targetPeerId: pubKeyB64,
           fromPeerId: this.getSelfPeerId(),
         });
+        this.clearPendingFriendRemoval(pubKeyB64);
+      } else if (!this.pendingFriendRemovals.includes(pubKeyB64)) {
+        this.pendingFriendRemovals = [...this.pendingFriendRemovals, pubKeyB64];
+        this.savePendingFriendRemovals();
       }
     }
     this.emitStateChanged();
@@ -2213,7 +2298,6 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
     }
     if (msg.type === "FRIEND_REMOVE") {
       this.friends = this.friends.filter((f) => f.pubKeyB64 !== msg.fromPeerId);
-      this.sentFriendRequestPeerIds.delete(msg.fromPeerId);
       this.pendingFriendRequests = this.pendingFriendRequests.filter(
         (r) => r.fromPubKeyB64 !== msg.fromPeerId,
       );
@@ -3405,24 +3489,27 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
     });
   }
 
-  private pickMigrationSuccessor(): string | null {
-    if (!this.roomState) return null;
+  private pickMigrationCandidates(): string[] {
+    if (!this.roomState) return [];
     const connectedIds = [...this.hostPeers.keys()];
-    if (connectedIds.length === 0) return null;
-    const djPeer = connectedIds.find(
+    if (connectedIds.length === 0) return [];
+    const djs = connectedIds.filter(
       (id) => this.roomState?.members[id]?.role === "dj",
     );
-    return djPeer ?? connectedIds[0] ?? null;
+    const others = connectedIds.filter(
+      (id) => this.roomState?.members[id]?.role !== "dj",
+    );
+    return [...djs, ...others];
   }
 
   private async initiateHostMigration(
     targetPeerId: string,
     reason: "promoted" | "host-left" | "host-reclaimed",
     rejoinAsGuest: boolean,
-  ): Promise<void> {
-    if (this.sessionMode !== "host" || !this.roomState) return;
+  ): Promise<boolean> {
+    if (this.sessionMode !== "host" || !this.roomState) return false;
     const targetPeer = this.hostPeers.get(targetPeerId);
-    if (!targetPeer) return;
+    if (!targetPeer) return false;
 
     const queueSnapshot = this.roomState.currentTrack
       ? [
@@ -3433,16 +3520,22 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
 
     const newInviteUrl = await new Promise<string | null>((resolve) => {
       const timer = setTimeout(() => {
-        if (this.pendingMigrationResolve === resolve) {
+        if (this.pendingMigrationResolve === finish) {
           this.pendingMigrationResolve = null;
+          this.pendingMigrationTargetPeerId = null;
           resolve(null);
         }
       }, 15_000);
-      this.pendingMigrationResolve = (url) => {
+      const finish = (url: string | null) => {
         clearTimeout(timer);
-        this.pendingMigrationResolve = null;
+        if (this.pendingMigrationResolve === finish) {
+          this.pendingMigrationResolve = null;
+          this.pendingMigrationTargetPeerId = null;
+        }
         resolve(url);
       };
+      this.pendingMigrationTargetPeerId = targetPeerId;
+      this.pendingMigrationResolve = finish;
       const anchor = this.getCurrentAnchor();
       const initialPositionSec = anchor
         ? this.projectCurrentRoomPosSec(anchor)
@@ -3464,7 +3557,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
         targetPeerId,
         reason,
       });
-      return;
+      return false;
     }
 
     this.logger.info?.("Broadcasting HOST_MIGRATED to peers", {
@@ -3492,6 +3585,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
         trustRelayHost: true,
       });
     }
+    return true;
   }
 
   private handleUpdateSettings(settings: Partial<RoomSettings>): void {
@@ -3549,6 +3643,38 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
       actorId: this.roomState.hostPeerId,
       entryId,
       targetIndex,
+    });
+  }
+
+  private handleShuffleQueue(scope: "all" | "own"): void {
+    if (this.sessionMode === "host" && this.roomState) {
+      this.dispatchRoomEvent({
+        type: "QUEUE_SHUFFLE",
+        actorId: this.roomState.hostPeerId,
+        scope,
+      });
+    } else if (this.sessionMode === "guest" && scope === "own") {
+      this.sendGuestAppMessage({
+        type: "QUEUE_SHUFFLE",
+        scope: "own",
+      });
+    }
+  }
+
+  private handleClearQueue(): void {
+    if (this.sessionMode !== "host" || !this.roomState) return;
+    this.dispatchRoomEvent({
+      type: "QUEUE_CLEAR",
+      actorId: this.roomState.hostPeerId,
+    });
+  }
+
+  private handleClearPeerTracks(targetPeerId: string): void {
+    if (this.sessionMode !== "host" || !this.roomState) return;
+    this.dispatchRoomEvent({
+      type: "QUEUE_CLEAR_PEER",
+      actorId: this.roomState.hostPeerId,
+      targetPeerId,
     });
   }
 
@@ -4121,6 +4247,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
 
         case "BROADCAST_MEMBERS_UPDATED": {
           this.syncFriendsDisplayNamesFromMembers(effect.members);
+          this.flushPendingFriendRemovals(effect.members.map((m) => m.peerId));
           this.broadcastEncryptedToPeers({
             type: "MEMBERS_UPDATED",
             epoch: effect.epoch,
@@ -4756,6 +4883,16 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
           code,
           reason,
         });
+        if (
+          this.pendingMigrationTargetPeerId === params.peerId &&
+          this.pendingMigrationResolve
+        ) {
+          this.logger.warn?.(
+            "Fast-failing host migration because target peer disconnected",
+            { peerId: params.peerId },
+          );
+          this.pendingMigrationResolve(null);
+        }
         if (this.sessionMode === "host" && this.roomState) {
           this.dispatchRoomEvent({ type: "PEER_LEFT", peerId: params.peerId });
         }
@@ -4933,6 +5070,32 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
           actorId: peerId,
           entryId: msg.entryId,
           targetIndex: msg.targetIndex,
+        });
+        return;
+      }
+
+      case "QUEUE_SHUFFLE": {
+        this.dispatchRoomEvent({
+          type: "QUEUE_SHUFFLE",
+          actorId: peerId,
+          scope: msg.scope,
+        });
+        return;
+      }
+
+      case "QUEUE_CLEAR": {
+        this.dispatchRoomEvent({
+          type: "QUEUE_CLEAR",
+          actorId: peerId,
+        });
+        return;
+      }
+
+      case "QUEUE_CLEAR_PEER": {
+        this.dispatchRoomEvent({
+          type: "QUEUE_CLEAR_PEER",
+          actorId: peerId,
+          targetPeerId: msg.targetPeerId,
         });
         return;
       }
@@ -5578,6 +5741,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
         this.guestSettings = msg.settings;
         this.guestMembers = msg.members;
         this.syncFriendsDisplayNamesFromMembers(msg.members);
+        this.flushPendingFriendRemovals(msg.members.map((m) => m.peerId));
         this.guestCurrentTrack = msg.currentTrack;
         this.guestAnchor = msg.anchor;
         this.guestQueue = msg.queue;
@@ -5647,6 +5811,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
         const prevRole = this.getLocalRole();
         this.guestMembers = msg.members;
         this.syncFriendsDisplayNamesFromMembers(msg.members);
+        this.flushPendingFriendRemovals(msg.members.map((m) => m.peerId));
         const nextRole = this.getLocalRole();
         if (prevRole !== nextRole) {
           void this.applySessionLockToView(

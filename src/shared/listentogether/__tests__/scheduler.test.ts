@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ListenTogetherLogger } from "../logger";
 import type { QueueTrack } from "../protocol";
 import {
+  clearQueue,
   createSchedulerState,
   dequeueNextTrack,
   enqueueDjTrack,
@@ -16,6 +17,7 @@ import {
   setAutoplayCandidates,
   setSchedulerMode,
   shouldPreemptForDjAdd,
+  shuffleQueue,
   unpinTrack,
 } from "../scheduler";
 
@@ -853,5 +855,78 @@ describe("scheduler: host reorderTrack and jumpToQueuedTrack", () => {
     expect(materialized).toHaveLength(500);
     const firstRoundDjs = new Set(materialized.slice(0, 10).map((t) => t.addedBy));
     expect(firstRoundDjs.size).toBe(10);
+  });
+
+  it("shuffleQueue(all) shuffles each DJ queue while preserving fair-rr turn alternation", () => {
+    let state = createSchedulerState("fair-rr");
+    for (let i = 1; i <= 3; i++) {
+      state = (
+        enqueueDjTrack(state, "dj-a", makeTrack(i, { addedBy: "dj-a" }), "dj", "off", i * 2_000) as {
+          ok: true;
+          state: typeof state;
+        }
+      ).state;
+      state = (
+        enqueueDjTrack(state, "dj-b", makeTrack(i + 10, { addedBy: "dj-b" }), "dj", "off", i * 2_000 + 500) as {
+          ok: true;
+          state: typeof state;
+        }
+      ).state;
+    }
+
+    // Deterministic RNG that reverses order during Fisher-Yates
+    const res = shuffleQueue(state, "all", "host", undefined, () => 0);
+    expect(res.ok).toBe(true);
+    const queue = materializeQueue(res.state);
+    expect(queue.map((t) => t.addedBy)).toEqual([
+      "dj-a",
+      "dj-b",
+      "dj-a",
+      "dj-b",
+      "dj-a",
+      "dj-b",
+    ]);
+    expect(queue.filter((t) => t.addedBy === "dj-a").map((t) => t.entryId)).not.toEqual([
+      "entry-1",
+      "entry-2",
+      "entry-3",
+    ]);
+    expect(queue.filter((t) => t.addedBy === "dj-b").map((t) => t.entryId)).not.toEqual([
+      "entry-11",
+      "entry-12",
+      "entry-13",
+    ]);
+  });
+
+  it("shuffleQueue(own) only shuffles the caller's tracks in fair-rr and fifo", () => {
+    let state = createSchedulerState("fifo");
+    state = (enqueueDjTrack(state, "dj-a", makeTrack(1, { addedBy: "dj-a" }), "dj", "off", 1_000) as any).state;
+    state = (enqueueDjTrack(state, "dj-b", makeTrack(2, { addedBy: "dj-b" }), "dj", "off", 2_000) as any).state;
+    state = (enqueueDjTrack(state, "dj-a", makeTrack(3, { addedBy: "dj-a" }), "dj", "off", 3_000) as any).state;
+    state = (enqueueDjTrack(state, "dj-a", makeTrack(4, { addedBy: "dj-a" }), "dj", "off", 5_000) as any).state;
+
+    const res = shuffleQueue(state, "own", "dj-a", undefined, () => 0);
+    expect(res.ok).toBe(true);
+    const queue = materializeQueue(res.state);
+    // dj-b's slot at index 1 stays intact while dj-a's slots (0, 2, 3) are shuffled
+    expect(queue[1].entryId).toBe("entry-2");
+    expect(queue.filter((t) => t.addedBy === "dj-a").map((t) => t.entryId)).toEqual([
+      "entry-3",
+      "entry-4",
+      "entry-1",
+    ]);
+  });
+
+  it("clearQueue empties pinnedNext, perDjQueues, and fifoOrder", () => {
+    let state = createSchedulerState("fair-rr");
+    state = (enqueueDjTrack(state, "dj-a", makeTrack(1, { addedBy: "dj-a" }), "dj", "off", 10) as any).state;
+    state = (enqueueDjTrack(state, "dj-b", makeTrack(2, { addedBy: "dj-b" }), "dj", "off", 20) as any).state;
+    state = pinTrackNext(state, "entry-2").state;
+
+    const cleared = clearQueue(state);
+    expect(materializeQueue(cleared)).toEqual([]);
+    expect(cleared.pinnedNext).toEqual([]);
+    expect(cleared.perDjQueues).toEqual({});
+    expect(cleared.fifoOrder).toEqual([]);
   });
 });

@@ -42,8 +42,9 @@ window.addEventListener("message", async (event) => {
 
     // TODO: Move all the below be part of the ProtectedAPI system within this block
     const state = await store.get("state");
-    const continueWhereYouLeftOff = (await store.get("playback"))
-      .continueWhereYouLeftOff;
+    const playback = await store.get("playback");
+    const continueWhereYouLeftOff = playback.continueWhereYouLeftOff;
+    const continueWhereYouLeftOffPaused = playback.continueWhereYouLeftOffPaused;
 
     if (listenTogetherPendingColdStart) {
       console.info(
@@ -53,6 +54,42 @@ window.addEventListener("message", async (event) => {
     }
 
     if (continueWhereYouLeftOff && !listenTogetherPendingColdStart) {
+      if (continueWhereYouLeftOffPaused) {
+        (
+          await webFrame.executeJavaScript(`
+          (function() {
+            const playerApi = window.__YTMD_HOOK__?.ytmPlayerController?.playerApi;
+            if (!playerApi) return;
+            let done = false;
+            const cleanup = () => {
+              done = true;
+              window.removeEventListener("pointerdown", cleanup, true);
+              window.removeEventListener("keydown", cleanup, true);
+              playerApi.removeEventListener?.("onStateChange", onState);
+            };
+            const onState = (s) => {
+              if (done) return;
+              if (document.documentElement.hasAttribute("data-ytmd-lt-mode")) {
+                cleanup();
+                return;
+              }
+              if (s === 1) {
+                cleanup();
+                playerApi.pauseVideo?.();
+              }
+            };
+            window.addEventListener("pointerdown", cleanup, { capture: true, once: true });
+            window.addEventListener("keydown", cleanup, { capture: true, once: true });
+            playerApi.addEventListener?.("onStateChange", onState);
+            setTimeout(cleanup, 10000);
+            if (playerApi.getPlayerState?.() === 1 && !document.documentElement.hasAttribute("data-ytmd-lt-mode")) {
+              cleanup();
+              playerApi.pauseVideo?.();
+            }
+          })
+        `)
+        )();
+      }
       // The last page the user was on is already a page where it will be playing a song from (no point telling YTM to play it again)
       if (!window.location.pathname.startsWith("/watch")) {
         if (state.lastVideoId) {

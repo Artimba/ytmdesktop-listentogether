@@ -1325,4 +1325,604 @@ test.describe("Listen Together E2E", () => {
     await expect(bobQueue.nth(2)).toContainText("Twin Alice 2");
     await expect(bobQueue.nth(2)).toContainText(`by ${twinName}`);
   });
+
+  test("End Room (endForAll: true) opens RoomEndedView with Copy Links, Host New Room with Queue, and Return to Lobby", async () => {
+    const host = await launchYtmdInstance();
+    instances.push(host);
+    const guest = await launchYtmdInstance();
+    instances.push(guest);
+
+    await host.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await host.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      host.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const hostState = await getListenTogetherState(host);
+    const inviteUrl = hostState.room?.inviteUrl ?? "";
+    expect(inviteUrl).toMatch(/^ytmd:\/\/l\//);
+
+    const joinRes = await guest.electronApp.evaluate(
+      (_electron, url: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        return ctx.listenTogetherService.joinByUrl(url, {
+          displayName: "GuestBob",
+        });
+      },
+      inviteUrl,
+    );
+    expect(joinRes).toEqual({ ok: true });
+
+    await enqueueTrackInRoom(host, {
+      entryId: "e-end-1",
+      videoId: "dQw4w9WgXcQ",
+      title: "Ended Track One",
+      author: "Rick Astley",
+      durationSec: 213,
+      thumbnailUrl: null,
+    });
+    await enqueueTrackInRoom(host, {
+      entryId: "e-end-2",
+      videoId: "9bZkp7q19f0",
+      title: "Ended Track Two",
+      author: "PSY",
+      durationSec: 253,
+      thumbnailUrl: null,
+    });
+    await expect(
+      guest.listenTogetherPage.getByTestId("lt-queue-row"),
+    ).toHaveCount(1);
+
+    // Host opens split menu and clicks End Room for All -> confirms End Room
+    await host.listenTogetherPage.getByTestId("lt-leave-split-btn").click();
+    await host.listenTogetherPage.getByTestId("lt-end-for-all-btn").click();
+    await host.listenTogetherPage.getByTestId("lt-confirm-end-btn").click();
+
+    await expect(
+      host.listenTogetherPage.getByRole("button", { name: "Create Room" }),
+    ).toBeVisible();
+
+    // Guest lands on RoomEndedView with Saved Queue (2) and without redundant hint text
+    await expect(
+      guest.listenTogetherPage.locator(".lt-status-title"),
+    ).toContainText("Room ended — HostAlice closed the session");
+    await expect(guest.listenTogetherPage.locator("body")).not.toContainText(
+      "Starts a new room",
+    );
+    await expect(
+      guest.listenTogetherPage.locator(".lt-snapshot-heading"),
+    ).toContainText("Saved Queue (2)");
+
+    // Copy Links copies track URLs to clipboard
+    await guest.listenTogetherPage
+      .getByTestId("lt-copy-saved-queue-btn")
+      .click();
+    await expect(
+      guest.listenTogetherPage.getByTestId("lt-copy-saved-queue-btn"),
+    ).toHaveText("Copied!");
+    const clipText = await guest.electronApp.evaluate(({ clipboard }) =>
+      clipboard.readText(),
+    );
+    expect(clipText).toContain("https://music.youtube.com/watch?v=dQw4w9WgXcQ");
+    expect(clipText).toContain("https://music.youtube.com/watch?v=9bZkp7q19f0");
+
+    // Host New Room with Queue creates a new room with both tracks preserved
+    await guest.listenTogetherPage
+      .getByRole("button", { name: "Host New Room with Queue" })
+      .click();
+    await expect(
+      guest.listenTogetherPage.getByTestId("lt-now-playing"),
+    ).toContainText("Ended Track One");
+    await expect(
+      guest.listenTogetherPage.getByTestId("lt-queue-row").first(),
+    ).toContainText("Ended Track Two");
+
+    // Return to Lobby flow from RoomEndedView
+    const guest2 = await launchYtmdInstance();
+    instances.push(guest2);
+    const guestState = await getListenTogetherState(guest);
+    const join2 = await guest2.electronApp.evaluate(
+      (_electron, url: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        return ctx.listenTogetherService.joinByUrl(url, {
+          displayName: "GuestCharlie",
+        });
+      },
+      guestState.room?.inviteUrl ?? "",
+    );
+    expect(join2).toEqual({ ok: true });
+    await expect(
+      guest2.listenTogetherPage.getByTestId("lt-now-playing"),
+    ).toBeVisible();
+    await guest.listenTogetherPage.getByTestId("lt-leave-split-btn").click();
+    await guest.listenTogetherPage.getByTestId("lt-end-for-all-btn").click();
+    await guest.listenTogetherPage.getByTestId("lt-confirm-end-btn").click();
+    await expect(
+      guest2.listenTogetherPage.locator(".lt-status-title"),
+    ).toContainText("Room ended — GuestBob closed the session");
+    await guest2.listenTogetherPage
+      .getByRole("button", { name: "Return to Lobby" })
+      .click();
+    await expect(
+      guest2.listenTogetherPage.getByRole("button", { name: "Create Room" }),
+    ).toBeVisible();
+  });
+
+  test("3-person room: host leave fast-fails migration if first candidate disconnects mid-handoff and falls back to next peer", async () => {
+    const alice = await launchYtmdInstance();
+    instances.push(alice);
+    const bob = await launchYtmdInstance();
+    instances.push(bob);
+    const charlie = await launchYtmdInstance();
+    instances.push(charlie);
+
+    await alice.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await alice.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      alice.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const aliceState = await getListenTogetherState(alice);
+    const inviteUrl = aliceState.room?.inviteUrl ?? "";
+    for (const [peer, name] of [
+      [bob, "GuestBob"],
+      [charlie, "GuestCharlie"],
+    ] as const) {
+      const res = await peer.electronApp.evaluate(
+        (_electron, args: { url: string; displayName: string }) => {
+          const ctx = (globalThis as any).__ytmdE2E;
+          return ctx.listenTogetherService.joinByUrl(args.url, {
+            displayName: args.displayName,
+          });
+        },
+        { url: inviteUrl, displayName: name },
+      );
+      expect(res).toEqual({ ok: true });
+    }
+
+    for (const inst of [alice, bob, charlie]) {
+      await expect(
+        inst.listenTogetherPage.getByTestId("lt-friends-toggle"),
+      ).toContainText("Friends (3)");
+    }
+
+    // Make Bob's migration hang/drop by closing Bob's guest socket right when HOST_MIGRATION_PREPARE arrives
+    await bob.electronApp.evaluate(() => {
+      const ctx = (globalThis as any).__ytmdE2E;
+      const svc = ctx.listenTogetherService as any;
+      const origCreate = svc.createRoom.bind(svc);
+      svc.createRoom = async () => {
+        await svc.leaveRoom(true);
+        return { ok: false, error: "Simulated migration crash" };
+      };
+      void origCreate;
+    });
+
+    // Alice clicks Leave -> fast-fails Bob and falls back to Charlie as new host without blocking Alice
+    await alice.listenTogetherPage.getByTestId("lt-leave-btn").click();
+    await expect(
+      alice.listenTogetherPage.getByRole("button", { name: "Create Room" }),
+    ).toBeVisible();
+
+    await expect
+      .poll(async () => (await getListenTogetherState(charlie)).room?.isHost ?? false)
+      .toBe(true);
+  });
+
+  test("unfriend cascades immediately in-room and via pending removal when unfriended from Lobby", async () => {
+    const host = await launchYtmdInstance();
+    instances.push(host);
+    const guest = await launchYtmdInstance();
+    instances.push(guest);
+
+    await host.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await host.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      host.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const hostState = await getListenTogetherState(host);
+    const inviteUrl = hostState.room?.inviteUrl ?? "";
+    const joinRes = await guest.electronApp.evaluate(
+      (_electron, url: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        return ctx.listenTogetherService.joinByUrl(url, {
+          displayName: "GuestBob",
+        });
+      },
+      inviteUrl,
+    );
+    expect(joinRes).toEqual({ ok: true });
+
+    // Mutual friendship
+    await guest.listenTogetherPage.getByTestId("lt-friends-toggle").click();
+    await guest.listenTogetherPage
+      .locator('button[title="Add friend"]')
+      .first()
+      .click();
+    await host.listenTogetherPage.getByTestId("lt-friends-toggle").click();
+    await host.listenTogetherPage
+      .locator('button[title="Accept friend"]')
+      .first()
+      .click();
+    await expect(
+      host.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toBeVisible();
+    await expect(
+      guest.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toBeVisible();
+
+    // 1. Unfriend inside active room cascades immediately to the other peer
+    await host.listenTogetherPage
+      .locator('.lt-friends-list button[title="Remove friend"]')
+      .click();
+    await expect(
+      host.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toHaveCount(0);
+    await expect(
+      guest.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toHaveCount(0);
+
+    // Re-friend, then Guest leaves to Lobby and unfriends from Lobby -> cascades when Guest rejoins via inviteUrl
+    await guest.listenTogetherPage
+      .locator('button[title="Add friend"]')
+      .first()
+      .click();
+    await host.listenTogetherPage
+      .locator('button[title="Accept friend"]')
+      .first()
+      .click();
+    await expect(
+      guest.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toBeVisible();
+
+    await guest.listenTogetherPage.getByTestId("lt-leave-btn").click();
+    const guestFriendsCard = guest.listenTogetherPage.getByTestId("lt-friends-card");
+    await expect(guestFriendsCard).toContainText("HostAlice");
+    await guestFriendsCard.locator('button[title="Remove friend"]').click();
+    await expect(guestFriendsCard).toContainText("No friends yet");
+
+    const rejoinRes = await guest.electronApp.evaluate(
+      (_electron, url: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        return ctx.listenTogetherService.joinByUrl(url, {
+          displayName: "GuestBob",
+        });
+      },
+      inviteUrl,
+    );
+    expect(rejoinRes).toEqual({ ok: true });
+
+    await expect(
+      host.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toHaveCount(0);
+  });
+
+  test("simultaneous unfriend and friend request preserves removal and surfaces the new request", async () => {
+    const host = await launchYtmdInstance();
+    instances.push(host);
+    const guest = await launchYtmdInstance();
+    instances.push(guest);
+
+    await host.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await host.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      host.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const hostState = await getListenTogetherState(host);
+    const inviteUrl = hostState.room?.inviteUrl ?? "";
+    const joinRes = await guest.electronApp.evaluate(
+      (_electron, url: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        return ctx.listenTogetherService.joinByUrl(url, {
+          displayName: "GuestBob",
+        });
+      },
+      inviteUrl,
+    );
+    expect(joinRes).toEqual({ ok: true });
+
+    // Establish mutual friendship first
+    await guest.listenTogetherPage.getByTestId("lt-friends-toggle").click();
+    await guest.listenTogetherPage
+      .locator('button[title="Add friend"]')
+      .first()
+      .click();
+    await host.listenTogetherPage.getByTestId("lt-friends-toggle").click();
+    await host.listenTogetherPage
+      .locator('button[title="Accept friend"]')
+      .first()
+      .click();
+    await expect(
+      host.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toBeVisible();
+    await expect(
+      guest.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toBeVisible();
+
+    const hostPeerId = (await getListenTogetherState(host)).room?.selfPeerId ?? "";
+    const guestPeerId =
+      (await getListenTogetherState(host)).room?.members.find(
+        (m: { displayName: string }) => m.displayName === "GuestBob",
+      )?.peerId ?? "";
+    expect(hostPeerId).not.toBe("");
+    expect(guestPeerId).not.toBe("");
+
+    // Guest leaves to Lobby and unfriends HostAlice (queues pendingFriendRemovals)
+    await guest.listenTogetherPage.getByTestId("lt-leave-btn").click();
+    const guestFriendsCard = guest.listenTogetherPage.getByTestId("lt-friends-card");
+    await expect(guestFriendsCard).toContainText("HostAlice");
+    await guestFriendsCard.locator('button[title="Remove friend"]').click();
+    await expect(guestFriendsCard).toContainText("No friends yet");
+
+    // HostAlice unfriends GuestBob AND GuestBob rejoins & immediately sends a new friend request simultaneously
+
+    await Promise.all([
+      host.electronApp.evaluate((_e, targetId: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        ctx.listenTogetherService.handleCommand({
+          type: "removeFriend",
+          pubKeyB64: targetId,
+        });
+      }, guestPeerId),
+      guest.electronApp.evaluate(
+        async (_e, args: { url: string; hostId: string }) => {
+          const ctx = (globalThis as any).__ytmdE2E;
+          await ctx.listenTogetherService.joinByUrl(args.url, {
+            displayName: "GuestBob",
+          });
+          await ctx.listenTogetherService.handleCommand({
+            type: "sendFriendRequest",
+            targetPeerId: args.hostId,
+          });
+        },
+        { url: inviteUrl, hostId: hostPeerId },
+      ),
+    ]);
+
+    // Both sides have removed the old friendship, AND GuestBob's new friend request appears on HostAlice
+    await guest.listenTogetherPage.getByTestId("lt-friends-toggle").click();
+    await expect(
+      host.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toHaveCount(0);
+    await expect(
+      guest.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toHaveCount(0);
+    await expect(
+      host.listenTogetherPage.locator('button[title="Accept friend"]'),
+    ).toBeVisible();
+    await expect(
+      guest.listenTogetherPage.locator(".lt-friends-list"),
+    ).toContainText("Pending");
+
+    // HostAlice accepts -> mutual friendship is cleanly re-established
+    await host.listenTogetherPage
+      .locator('button[title="Accept friend"]')
+      .first()
+      .click();
+    await expect(
+      host.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toBeVisible();
+    await expect(
+      guest.listenTogetherPage.locator('span[title="Friend"]'),
+    ).toBeVisible();
+  });
+
+  test("queue shuffle and clear actions enforce Host, DJ, and Listener permissions end-to-end", async () => {
+    const host = await launchYtmdInstance();
+    instances.push(host);
+    const dj = await launchYtmdInstance();
+    instances.push(dj);
+    const listener = await launchYtmdInstance();
+    instances.push(listener);
+
+    await host.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await host.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      host.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const inviteUrl =
+      (await getListenTogetherState(host)).room?.inviteUrl ?? "";
+    expect(inviteUrl).toMatch(/^ytmd:\/\/l\//);
+
+    for (const [peer, name] of [
+      [dj, "DJBob"],
+      [listener, "ListenerCarol"],
+    ] as const) {
+      const joinRes = await peer.electronApp.evaluate(
+        (_electron, args: { url: string; displayName: string }) => {
+          const ctx = (globalThis as any).__ytmdE2E;
+          return ctx.listenTogetherService.joinByUrl(args.url, {
+            displayName: args.displayName,
+          });
+        },
+        { url: inviteUrl, displayName: name },
+      );
+      expect(joinRes).toEqual({ ok: true });
+    }
+
+    await expect
+      .poll(async () => (await getListenTogetherState(host)).room?.members.length ?? 0)
+      .toBe(3);
+
+    const hostState = await getListenTogetherState(host);
+    const djPeerId =
+      hostState.room?.members.find((m: { displayName: string }) => m.displayName === "DJBob")
+        ?.peerId ?? "";
+    const listenerPeerId =
+      hostState.room?.members.find(
+        (m: { displayName: string }) => m.displayName === "ListenerCarol",
+      )?.peerId ?? "";
+    expect(djPeerId).not.toBe("");
+    expect(listenerPeerId).not.toBe("");
+
+    // Demote ListenerCarol to listener role
+    await host.electronApp.evaluate((_e, targetPeerId: string) => {
+      const ctx = (globalThis as any).__ytmdE2E;
+      return ctx.listenTogetherService.handleCommand({
+        type: "moderateMember",
+        targetPeerId,
+        action: "make-listener",
+      });
+    }, listenerPeerId);
+
+    await expect
+      .poll(async () => (await getListenTogetherState(listener)).room?.role)
+      .toBe("listener");
+
+    // Host adds 1 Now Playing + 2 queued tracks; DJ adds 2 queued tracks (spaced >1s for debounce)
+    await enqueueTrackInRoom(host, {
+      entryId: "h-np",
+      videoId: "dQw4w9WgXcQ",
+      title: "Host Now Playing",
+      author: "Host",
+      durationSec: 200,
+      thumbnailUrl: null,
+    });
+    await enqueueTrackInRoom(host, {
+      entryId: "h-1",
+      videoId: "9bZkp7q19f0",
+      title: "Host One",
+      author: "Host",
+      durationSec: 200,
+      thumbnailUrl: null,
+    });
+    await enqueueTrackInRoom(host, {
+      entryId: "h-2",
+      videoId: "kJQP7kiw5Fk",
+      title: "Host Two",
+      author: "Host",
+      durationSec: 200,
+      thumbnailUrl: null,
+    });
+
+    await enqueueTrackInRoom(dj, {
+      entryId: "d-1",
+      videoId: "fJ9rUzIMcZQ",
+      title: "DJ One",
+      author: "DJ",
+      durationSec: 200,
+      thumbnailUrl: null,
+    });
+    await dj.listenTogetherPage.waitForTimeout(1100);
+    await enqueueTrackInRoom(dj, {
+      entryId: "d-2",
+      videoId: "JGwWNGJdvx8",
+      title: "DJ Two",
+      author: "DJ",
+      durationSec: 200,
+      thumbnailUrl: null,
+    });
+
+    for (const inst of [host, dj, listener]) {
+      await expect(inst.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(4);
+    }
+
+    // 1. Listener UI hides shuffle/split/add buttons, and unauthorized commands are ignored
+    await expect(listener.listenTogetherPage.getByTestId("lt-shuffle-own-btn")).toHaveCount(0);
+    await expect(listener.listenTogetherPage.getByTestId("lt-queue-split-btn")).toHaveCount(0);
+    await expect(listener.listenTogetherPage.getByTestId("lt-add-song-btn")).toHaveCount(0);
+
+    const beforeListenerAttempt = (await getListenTogetherState(host)).room?.queue.map(
+      (t: { entryId: string }) => t.entryId,
+    );
+    await listener.electronApp.evaluate((_e, hostId: string) => {
+      const ctx = (globalThis as any).__ytmdE2E;
+      ctx.listenTogetherService.handleCommand({ type: "shuffleQueue", scope: "own" });
+      ctx.listenTogetherService.handleCommand({ type: "shuffleQueue", scope: "all" });
+      ctx.listenTogetherService.handleCommand({ type: "clearQueue" });
+      ctx.listenTogetherService.handleCommand({ type: "clearPeerTracks", targetPeerId: hostId });
+    }, hostState.room?.selfPeerId ?? "");
+    await listener.listenTogetherPage.waitForTimeout(250);
+    expect(
+      (await getListenTogetherState(host)).room?.queue.map((t: { entryId: string }) => t.entryId),
+    ).toEqual(beforeListenerAttempt);
+
+    // 2. DJ sees Shuffle Own button, NOT Host split dropdown; DJ can shuffle own tracks
+    await expect(dj.listenTogetherPage.getByTestId("lt-shuffle-own-btn")).toBeVisible();
+    await expect(dj.listenTogetherPage.getByTestId("lt-shuffle-own-btn")).toBeEnabled();
+    await expect(dj.listenTogetherPage.getByTestId("lt-queue-split-btn")).toHaveCount(0);
+
+    await dj.listenTogetherPage.getByTestId("lt-shuffle-own-btn").click();
+    await expect
+      .poll(async () => (await getListenTogetherState(host)).room?.queue.length ?? 0)
+      .toBe(4);
+    const afterDjShuffle = (await getListenTogetherState(host)).room?.queue ?? [];
+    // Host's relative order (h-1 before h-2) and fair-queue alternation remain intact
+    expect(
+      afterDjShuffle
+        .filter((t: { addedByName: string }) => t.addedByName === "HostAlice")
+        .map((t: { title: string }) => t.title),
+    ).toEqual(["Host One", "Host Two"]);
+    expect(afterDjShuffle.map((t: { addedByName: string }) => t.addedByName)).toEqual([
+      "DJBob",
+      "HostAlice",
+      "DJBob",
+      "HostAlice",
+    ]);
+
+    // 3. Host opens split dropdown, shuffles entire queue (preserving fair-rr alternation)
+    // Also verify unified control bar stays single-row at 340px drawer width and Add Song opens as a floating popover
+    const unifiedBar = host.listenTogetherPage.getByTestId("lt-unified-bar");
+    await expect(unifiedBar).toBeVisible();
+    const voteBox = await host.listenTogetherPage.getByTestId("lt-vote-skip-btn").boundingBox();
+    const addBox = await host.listenTogetherPage.getByTestId("lt-add-song-btn").boundingBox();
+    expect(voteBox).not.toBeNull();
+    expect(addBox).not.toBeNull();
+    expect(Math.abs((voteBox?.y ?? 0) - (addBox?.y ?? 0))).toBeLessThan(6);
+
+    await host.listenTogetherPage.getByTestId("lt-add-song-btn").click();
+    await expect(host.listenTogetherPage.getByTestId("lt-add-popover")).toBeVisible();
+    await host.listenTogetherPage.keyboard.press("Escape");
+    await expect(host.listenTogetherPage.getByTestId("lt-add-popover")).toHaveCount(0);
+
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-split-btn")).toBeVisible();
+    await host.listenTogetherPage.getByTestId("lt-queue-split-btn").click();
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-menu")).toBeVisible();
+    await host.listenTogetherPage.getByTestId("lt-shuffle-queue-btn").click();
+
+    await expect
+      .poll(async () => (await getListenTogetherState(dj)).room?.queue.length ?? 0)
+      .toBe(4);
+    const afterHostShuffle = (await getListenTogetherState(host)).room?.queue ?? [];
+    expect(afterHostShuffle.map((t: { addedByName: string }) => t.addedByName)).toEqual([
+      "DJBob",
+      "HostAlice",
+      "DJBob",
+      "HostAlice",
+    ]);
+
+    // 4. Host clears DJBob's songs via member menu
+    await host.listenTogetherPage.getByTestId("lt-friends-toggle").click();
+    const djMemberRow = host.listenTogetherPage
+      .locator(".lt-member-row")
+      .filter({ hasText: "DJBob" });
+    await djMemberRow.locator('button[title="Member actions"]').click();
+    await host.listenTogetherPage.getByTestId("lt-clear-member-tracks-btn").click();
+
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(2);
+    await expect(dj.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(2);
+    const remaining = (await getListenTogetherState(host)).room?.queue ?? [];
+    expect(remaining.every((t: { addedBy: string }) => t.addedBy !== djPeerId)).toBe(true);
+
+    // 5. Host clears entire queue via split dropdown
+    await host.listenTogetherPage.getByTestId("lt-queue-split-btn").click();
+    await host.listenTogetherPage.getByTestId("lt-clear-queue-btn").click();
+
+    for (const inst of [host, dj, listener]) {
+      await expect(inst.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(0);
+    }
+  });
 });

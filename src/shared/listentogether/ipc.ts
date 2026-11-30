@@ -207,6 +207,9 @@ export type ListenTogetherCommand =
   | { type: "pinTrackNext"; entryId: string }
   | { type: "unpinTrack"; entryId: string }
   | { type: "reorderQueue"; entryId: string; targetIndex: number }
+  | { type: "shuffleQueue"; scope: "all" | "own" }
+  | { type: "clearQueue" }
+  | { type: "clearPeerTracks"; targetPeerId: string }
   | { type: "jumpToTrack"; target: "queue" | "history"; entryId: string }
   | { type: "voteSkip" }
   | { type: "tuneBackIn" }

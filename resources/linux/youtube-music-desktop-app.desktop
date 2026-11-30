@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube Music Desktop App
+Exec=youtube-music-desktop-app %U
+Icon=youtube-music-desktop-app
+Categories=AudioVideo;Audio;
+MimeType=x-scheme-handler/ytmd;
+StartupWMClass=youtube-music-desktop-app

@@ -1,0 +1,679 @@
+- generic [ref=e3]:
+  - navigation [ref=e5]:
+    - generic [ref=e6]:
+      - button "Guide" [ref=e8] [cursor=pointer]
+      - link "Home" [ref=e13] [cursor=pointer]:
+        - /url: /
+      - generic [ref=e15] [cursor=pointer]: west
+      - generic [ref=e16]: east
+    - search [ref=e18]:
+      - generic "Search" [ref=e19] [cursor=pointer]:
+        - generic "Initiate search" [ref=e21]:
+          - button "Initiate search" [ref=e22]
+    - generic [ref=e26]:
+      - generic "History" [ref=e29] [cursor=pointer]:
+        - button [ref=e30]
+      - generic "Settings" [ref=e34]:
+        - button [ref=e35] [cursor=pointer]
+      - link "Sign in" [ref=e39] [cursor=pointer]:
+        - /url: https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Den%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252Fwatch%253Fv%253DE8gmARGvPlI%2526list%253DRDCLAK5uy_kOeihDkxwRjMxrIyvzrY3K-iUiWeaxZhY%26feature%3D__FEATURE__&hl=en
+  - generic [ref=e43]:
+    - generic [ref=e45]:
+      - link "Home" [ref=e47] [cursor=pointer]
+      - link "Explore" [ref=e55] [cursor=pointer]
+      - link "Library" [ref=e63] [cursor=pointer]
+    - generic [ref=e70] [cursor=pointer]: Sign in
+  - main [ref=e75]:
+    - generic [ref=e80]:
+      - generic [ref=e83]:
+        - tab "Podcasts" [ref=e86] [cursor=pointer]
+        - tab "Relax" [ref=e90] [cursor=pointer]
+        - tab "Energize" [ref=e94] [cursor=pointer]
+        - tab "Workout" [ref=e98] [cursor=pointer]
+        - tab "Feel good" [ref=e102] [cursor=pointer]
+        - tab "Party" [ref=e106] [cursor=pointer]
+        - tab "Sad" [ref=e110] [cursor=pointer]
+        - tab "Romance" [ref=e114] [cursor=pointer]
+        - tab "Sleep" [ref=e118] [cursor=pointer]
+        - tab "Commute" [ref=e122] [cursor=pointer]
+        - tab "Focus" [ref=e126] [cursor=pointer]
+      - generic [ref=e128]:
+        - generic [ref=e130]:
+          - generic [ref=e131]:
+            - generic [ref=e133]:
+              - generic "GET INTO THE SPIRIT" [ref=e134]
+              - heading "The holiday season" [level=2] [ref=e136]
+            - generic [ref=e137]:
+              - generic [ref=e138]:
+                - button "Previous" [disabled]
+              - button "Next" [ref=e140] [cursor=pointer]
+          - list [ref=e145]:
+            - listitem [ref=e146]:
+              - link [ref=e147] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_kOeihDkxwRjMxrIyvzrY3K-iUiWeaxZhY
+                - generic [ref=e150]:
+                  - button "Pause Christmas Hits" [ref=e153]
+                  - generic "Action menu" [ref=e158]:
+                    - button "Action menu" [ref=e160]
+              - generic [ref=e169]:
+                - link "Christmas Hits" [ref=e172] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_kOeihDkxwRjMxrIyvzrY3K-iUiWeaxZhY
+                - generic [ref=e173]: Nat King Cole Trio, Frank Sinatra, Pentatonix, Bing Crosby
+            - listitem [ref=e175]:
+              - link [ref=e176] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_nQ-vngQOCpEMkBGk5DrTl6IPfkLam-g9E
+                - generic [ref=e179]:
+                  - button "Play Timeless R&B Christmas" [ref=e182]
+                  - generic "Action menu" [ref=e187]:
+                    - button "Action menu" [ref=e189]
+              - generic [ref=e198]:
+                - link "Timeless R&B Christmas" [ref=e201] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_nQ-vngQOCpEMkBGk5DrTl6IPfkLam-g9E
+                - generic [ref=e202]: Whitney Houston, Babyface, Mary J. Blige, Luther Vandross
+            - listitem [ref=e204]:
+              - link [ref=e205] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_lSeZWjHbMAVEQnRkHF1YYeCuOGbdMrBgY
+                - generic [ref=e208]:
+                  - button "Play Cozy Christmas" [ref=e211]
+                  - generic "Action menu" [ref=e216]:
+                    - button "Action menu" [ref=e218]
+              - generic [ref=e227]:
+                - link "Cozy Christmas" [ref=e230] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_lSeZWjHbMAVEQnRkHF1YYeCuOGbdMrBgY
+                - generic [ref=e231]: Laufey, Pentatonix, Ingrid Michaelson, Michael Bublé
+            - listitem [ref=e233]:
+              - link [ref=e234] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_k_IE5_xCeyf-wLiFUN7akVxWE4THyq35o
+                - generic [ref=e237]:
+                  - button "Play All I Want for Christmas Is Pop!" [ref=e240]
+                  - generic "Action menu" [ref=e245]:
+                    - button "Action menu" [ref=e247]
+              - generic [ref=e256]:
+                - link "All I Want for Christmas Is Pop!" [ref=e259] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_k_IE5_xCeyf-wLiFUN7akVxWE4THyq35o
+                - generic [ref=e260]: Kelly Clarkson, Meghan Trainor, Ariana Grande, Michael Bublé
+            - listitem [ref=e262]:
+              - link "Classic Soul Christmas" [ref=e263] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_nctYaJlTEYxQZQtlgckX6yj49viNEQKtk
+              - generic [ref=e267]:
+                - link "Classic Soul Christmas" [ref=e270] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_nctYaJlTEYxQZQtlgckX6yj49viNEQKtk
+                - generic [ref=e271]: Jackson 5, Otis Redding, Stevie Wonder, The Temptations
+            - listitem [ref=e273]:
+              - link "Today's R&B Christmas" [ref=e274] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_kVSTOS9s3ujDERvOSfk0OOhs6VlETYVfg
+              - generic [ref=e278]:
+                - link "Today's R&B Christmas" [ref=e281] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_kVSTOS9s3ujDERvOSfk0OOhs6VlETYVfg
+                - generic [ref=e282]: Jacquees, Tori Kelly, Dru Hill, John Legend
+            - listitem [ref=e284]:
+              - link "Classic Christmas" [ref=e285] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_l39bpxtMK-nGlOep-fF0yW_rFTdG0P5Ig
+              - generic [ref=e289]:
+                - link "Classic Christmas" [ref=e292] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_l39bpxtMK-nGlOep-fF0yW_rFTdG0P5Ig
+                - generic [ref=e293]: Bing Crosby, Frank Sinatra, Gene Autry, Perry Como
+            - listitem [ref=e295]:
+              - link "Christmas Gospel" [ref=e296] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_n5i-UazJo27KJnni1I4822OkvqC7GCOys
+              - generic [ref=e300]:
+                - link "Christmas Gospel" [ref=e303] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_n5i-UazJo27KJnni1I4822OkvqC7GCOys
+                - generic [ref=e304]: CeCe Winans, Maverick City Music, Yolanda Adams, Jonathan McReynolds
+            - listitem [ref=e306]:
+              - link "Peaceful Christmas Pop" [ref=e307] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_nWkrJUnQhOUX6_KJ2C0JKIOJTvgz3xKXE
+              - generic [ref=e311]:
+                - link "Peaceful Christmas Pop" [ref=e314] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_nWkrJUnQhOUX6_KJ2C0JKIOJTvgz3xKXE
+                - generic [ref=e315]: Michael Bublé, Ingrid Michaelson, Mariah Carey, John Legend
+            - listitem [ref=e317]:
+              - link "Hip-Hop Christmas" [ref=e318] [cursor=pointer]:
+                - /url: playlist?list=RDCLAK5uy_mZ9gKh-VkXvPha9-Y-bmi-zkO9WnFTpSk
+              - generic [ref=e322]:
+                - link "Hip-Hop Christmas" [ref=e325] [cursor=pointer]:
+                  - /url: playlist?list=RDCLAK5uy_mZ9gKh-VkXvPha9-Y-bmi-zkO9WnFTpSk
+                - generic [ref=e326]: Gucci Mane, Tyler, The Creator, Snoop Dogg, Jacquees
+        - generic [ref=e329]:
+          - generic [ref=e330]:
+            - generic [ref=e333]:
+              - heading "Song mixes" [level=2] [ref=e334]
+              - button "Play all" [ref=e339] [cursor=pointer]
+            - generic [ref=e344]:
+              - generic [ref=e345]:
+                - button "Previous" [disabled]
+              - button "Next" [ref=e347] [cursor=pointer]
+          - list [ref=e352]:
+            - listitem [ref=e353]:
+              - button "Play All I Want for Christmas Is You" [ref=e360]:
+                - generic [ref=e361] [cursor=pointer]
+              - generic [ref=e365]:
+                - generic "All I Want for Christmas Is You" [ref=e367]:
+                  - link "All I Want for Christmas Is You" [ref=e368] [cursor=pointer]:
+                    - /url: watch?v=fRyhqobl0sk&list=RDAMVMfRyhqobl0sk
+                - generic [ref=e369]:
+                  - generic "Mariah Carey • 2.5 billion plays" [ref=e371]:
+                    - link "Mariah Carey" [ref=e372] [cursor=pointer]:
+                      - /url: channel/UCKRnq8aBOCanYlffje7HyvA
+                    - generic [ref=e373]: •
+                    - generic [ref=e374]: 2.5B plays
+                  - generic [ref=e375]:
+                    - text: •
+                    - generic "Merry Christmas" [ref=e376]:
+                      - link "Merry Christmas" [ref=e377] [cursor=pointer]:
+                        - /url: browse/MPREb_JCxqCCAndci
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e380] [cursor=pointer]
+                    - button "Dislike" [ref=e389] [cursor=pointer]
+                - button "Action menu" [ref=e398] [cursor=pointer]
+            - listitem [ref=e406]:
+              - button "Play Sunflower (Remix)" [ref=e413]:
+                - generic [ref=e414] [cursor=pointer]
+              - generic [ref=e418]:
+                - generic "Sunflower (Remix)" [ref=e420]:
+                  - link "Sunflower (Remix)" [ref=e421] [cursor=pointer]:
+                    - /url: watch?v=58dyibIUscg&list=RDAMVM58dyibIUscg
+                - generic [ref=e422]:
+                  - generic "Post Malone, Swae Lee, Nicky Jam & Prince Royce • 53 million plays" [ref=e424]:
+                    - link "Post Malone" [ref=e425] [cursor=pointer]:
+                      - /url: channel/UCyD3XWRK9ko-izf2nBSFitw
+                    - generic [ref=e426]: ","
+                    - link "Swae Lee" [ref=e427] [cursor=pointer]:
+                      - /url: channel/UCOrhSH-BVuBUAKk_rWRJFqQ
+                    - generic [ref=e428]: ","
+                    - link "Nicky Jam" [ref=e429] [cursor=pointer]:
+                      - /url: channel/UCMJ705HLB_EflTzWDAjcKSQ
+                    - generic [ref=e430]: "&"
+                    - link "Prince Royce" [ref=e431] [cursor=pointer]:
+                      - /url: channel/UC1amDmVt3wHmB7zKpkmf3rg
+                    - generic [ref=e432]: •
+                    - generic: 53M plays
+                  - generic [ref=e433]:
+                    - text: •
+                    - 'generic "Spider-Man: Into the Spider-Verse (Deluxe Edition / Soundtrack From & Inspired By The Motion Picture)" [ref=e434]':
+                      - 'link "Spider-Man: Into the Spider-Verse (Deluxe Edition / Soundtrack From & Inspired By The Motion Picture)" [ref=e435] [cursor=pointer]':
+                        - /url: browse/MPREb_V8meDSsonVm
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e438] [cursor=pointer]
+                    - button "Dislike" [ref=e447] [cursor=pointer]
+                - button "Action menu" [ref=e456] [cursor=pointer]
+            - listitem [ref=e464]:
+              - button "Play Last Christmas" [ref=e471]:
+                - generic [ref=e472] [cursor=pointer]
+              - generic [ref=e476]:
+                - generic "Last Christmas" [ref=e478]:
+                  - link "Last Christmas" [ref=e479] [cursor=pointer]:
+                    - /url: watch?v=GJvGf_ifiKw&list=RDAMVMGJvGf_ifiKw
+                - generic [ref=e480]:
+                  - generic "Wham! • 1.7 billion plays" [ref=e482]:
+                    - link "Wham!" [ref=e483] [cursor=pointer]:
+                      - /url: channel/UCpVKXA1YEpLtD_keJogkCwg
+                    - generic [ref=e484]: •
+                    - generic [ref=e485]: 1.7B plays
+                  - generic [ref=e486]:
+                    - text: •
+                    - generic "LAST CHRISTMAS" [ref=e487]:
+                      - link "LAST CHRISTMAS" [ref=e488] [cursor=pointer]:
+                        - /url: browse/MPREb_K99Lwuu94yM
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e491] [cursor=pointer]
+                    - button "Dislike" [ref=e500] [cursor=pointer]
+                - button "Action menu" [ref=e509] [cursor=pointer]
+            - listitem [ref=e517]:
+              - button "Play Dear Santa" [ref=e524]:
+                - generic [ref=e525] [cursor=pointer]
+              - generic [ref=e529]:
+                - generic "Dear Santa" [ref=e531]:
+                  - link "Dear Santa" [ref=e532] [cursor=pointer]:
+                    - /url: watch?v=jyTPQRrjfuY&list=RDAMVMjyTPQRrjfuY
+                - generic [ref=e533]:
+                  - generic "Britain & Baylaa • 648 thousand plays" [ref=e535]:
+                    - link "Britain & Baylaa" [ref=e536] [cursor=pointer]:
+                      - /url: channel/UCOlumbE6nNtQppbf77VStcg
+                    - generic [ref=e537]: •
+                    - generic [ref=e538]: 648K plays
+                  - generic [ref=e539]:
+                    - text: •
+                    - generic "Dear Santa" [ref=e540]:
+                      - link "Dear Santa" [ref=e541] [cursor=pointer]:
+                        - /url: browse/MPREb_0pSilzgxNnD
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e544] [cursor=pointer]
+                    - button "Dislike" [ref=e553] [cursor=pointer]
+                - button "Action menu" [ref=e562] [cursor=pointer]
+            - listitem [ref=e570]:
+              - button "Play Snowman" [ref=e577]:
+                - generic [ref=e578] [cursor=pointer]
+              - generic [ref=e582]:
+                - generic "Snowman" [ref=e584]:
+                  - link "Snowman" [ref=e585] [cursor=pointer]:
+                    - /url: watch?v=ZSRzCbpIxZo&list=RDAMVMZSRzCbpIxZo
+                - generic [ref=e586]:
+                  - generic "Sia • 1.1 billion plays" [ref=e588]:
+                    - link "Sia" [ref=e589] [cursor=pointer]:
+                      - /url: channel/UCaPIRYCKs51kvD4jrbwMH1w
+                    - generic [ref=e590]: •
+                    - generic [ref=e591]: 1.1B plays
+                  - generic [ref=e592]:
+                    - text: •
+                    - generic "Everyday Is Christmas (Deluxe Edition)" [ref=e593]:
+                      - link "Everyday Is Christmas (Deluxe Edition)" [ref=e594] [cursor=pointer]:
+                        - /url: browse/MPREb_trb2SFvN6s5
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e597] [cursor=pointer]
+                    - button "Dislike" [ref=e606] [cursor=pointer]
+                - button "Action menu" [ref=e615] [cursor=pointer]
+            - listitem [ref=e623]:
+              - button "Play Where Are You Christmas (From \"Dr. Seuss' How The Grinch Stole Christmas\" Soundtrack)" [ref=e630]:
+                - generic [ref=e631] [cursor=pointer]
+              - generic [ref=e635]:
+                - generic "Where Are You Christmas (From \"Dr. Seuss' How The Grinch Stole Christmas\" Soundtrack)" [ref=e637]:
+                  - link "Where Are You Christmas (From \"Dr. Seuss' How The Grinch Stole Christmas\" Soundtrack)" [ref=e638] [cursor=pointer]:
+                    - /url: watch?v=P1qXL1cEgi4&list=RDAMVMP1qXL1cEgi4
+                - generic [ref=e639]:
+                  - generic "Faith Hill • 75 million plays" [ref=e641]:
+                    - link "Faith Hill" [ref=e642] [cursor=pointer]:
+                      - /url: channel/UCiYz468hinIFtTokZ54pQ_g
+                    - generic [ref=e643]: •
+                    - generic [ref=e644]: 75M plays
+                  - generic [ref=e645]:
+                    - text: •
+                    - generic "Dr. Seuss' How The Grinch Stole Christmas" [ref=e646]:
+                      - link "Dr. Seuss' How The Grinch Stole Christmas" [ref=e647] [cursor=pointer]:
+                        - /url: browse/MPREb_PEyavZdXCD3
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e650] [cursor=pointer]
+                    - button "Dislike" [ref=e659] [cursor=pointer]
+                - button "Action menu" [ref=e668] [cursor=pointer]
+            - listitem [ref=e676]:
+              - button "Play It's Beginning to Look a Lot like Christmas" [ref=e683]:
+                - generic [ref=e684] [cursor=pointer]
+              - generic [ref=e688]:
+                - generic "It's Beginning to Look a Lot like Christmas" [ref=e690]:
+                  - link "It's Beginning to Look a Lot like Christmas" [ref=e691] [cursor=pointer]:
+                    - /url: watch?v=Meh4tHXaaGM&list=RDAMVMMeh4tHXaaGM
+                - generic [ref=e692]:
+                  - generic "Michael Bublé • 356 million plays" [ref=e694]:
+                    - link "Michael Bublé" [ref=e695] [cursor=pointer]:
+                      - /url: channel/UCJWJd67r42sByfpOe6S__zw
+                    - generic [ref=e696]: •
+                    - generic [ref=e697]: 356M plays
+                  - generic [ref=e698]:
+                    - text: •
+                    - generic "Christmas" [ref=e699]:
+                      - link "Christmas" [ref=e700] [cursor=pointer]:
+                        - /url: browse/MPREb_KvDnW2e9YmO
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e703] [cursor=pointer]
+                    - button "Dislike" [ref=e712] [cursor=pointer]
+                - button "Action menu" [ref=e721] [cursor=pointer]
+            - listitem [ref=e729]:
+              - button "Play Rockin' Around The Christmas Tree" [ref=e736]:
+                - generic [ref=e737] [cursor=pointer]
+              - generic [ref=e741]:
+                - generic "Rockin' Around The Christmas Tree" [ref=e743]:
+                  - link "Rockin' Around The Christmas Tree" [ref=e744] [cursor=pointer]:
+                    - /url: watch?v=O1x-hOOrl5E&list=RDAMVMO1x-hOOrl5E
+                - generic [ref=e745]:
+                  - generic "Brenda Lee • 373 million plays" [ref=e747]:
+                    - link "Brenda Lee" [ref=e748] [cursor=pointer]:
+                      - /url: channel/UCxXg9tA-QbEVcnInADf7pZw
+                    - generic [ref=e749]: •
+                    - generic [ref=e750]: 373M plays
+                  - generic [ref=e751]:
+                    - text: •
+                    - generic "Merry Christmas From Brenda Lee" [ref=e752]:
+                      - link "Merry Christmas From Brenda Lee" [ref=e753] [cursor=pointer]:
+                        - /url: browse/MPREb_LQfqtjXqpeN
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e756] [cursor=pointer]
+                    - button "Dislike" [ref=e765] [cursor=pointer]
+                - button "Action menu" [ref=e774] [cursor=pointer]
+            - listitem [ref=e782]:
+              - generic [ref=e783]:
+                - generic "Feliz Navidad" [ref=e785]:
+                  - link "Feliz Navidad" [ref=e786] [cursor=pointer]:
+                    - /url: watch?v=jj-oTtHTwVY&list=RDAMVMjj-oTtHTwVY
+                - generic [ref=e787]:
+                  - generic "José Feliciano • 323 million plays" [ref=e789]:
+                    - link "José Feliciano" [ref=e790] [cursor=pointer]:
+                      - /url: channel/UCvfvzksb9tPHjZ7BkRWKaaA
+                    - generic [ref=e791]: •
+                    - generic [ref=e792]: 323M plays
+                  - generic [ref=e793]:
+                    - text: •
+                    - generic "Feliz Navidad" [ref=e794]:
+                      - link "Feliz Navidad" [ref=e795] [cursor=pointer]:
+                        - /url: browse/MPREb_KYcUpZUH6JN
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e798] [cursor=pointer]
+                    - button "Dislike" [ref=e807] [cursor=pointer]
+                - button "Action menu" [ref=e816] [cursor=pointer]
+            - listitem [ref=e824]:
+              - generic [ref=e825]:
+                - generic "Dancing In The Dark (From The \"Home\" Soundtrack)" [ref=e827]:
+                  - link "Dancing In The Dark (From The \"Home\" Soundtrack)" [ref=e828] [cursor=pointer]:
+                    - /url: watch?v=JiDeN4h6eQk&list=RDAMVMJiDeN4h6eQk
+                - generic [ref=e829]:
+                  - generic "Rihanna • 233 million plays" [ref=e831]:
+                    - link "Rihanna" [ref=e832] [cursor=pointer]:
+                      - /url: channel/UCvWtix2TtWGe9kffqnwdaMw
+                    - generic [ref=e833]: •
+                    - generic [ref=e834]: 233M plays
+                  - generic [ref=e835]:
+                    - text: •
+                    - generic "Home (Original Motion Picture Soundtrack)" [ref=e836]:
+                      - link "Home (Original Motion Picture Soundtrack)" [ref=e837] [cursor=pointer]:
+                        - /url: browse/MPREb_FXAhWIQLtK5
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e840] [cursor=pointer]
+                    - button "Dislike" [ref=e849] [cursor=pointer]
+                - button "Action menu" [ref=e858] [cursor=pointer]
+            - listitem [ref=e866]:
+              - generic [ref=e867]:
+                - generic "Midnight Sun (Sped Up)" [ref=e869]:
+                  - link "Midnight Sun (Sped Up)" [ref=e870] [cursor=pointer]:
+                    - /url: watch?v=NKJqSvGsuZ4&list=RDAMVMNKJqSvGsuZ4
+                - generic [ref=e871]:
+                  - generic "Zara Larsson • 1.1 million plays" [ref=e873]:
+                    - link "Zara Larsson" [ref=e874] [cursor=pointer]:
+                      - /url: channel/UCB-GmTOjewVU2F_7S4ZFmEA
+                    - generic [ref=e875]: •
+                    - generic [ref=e876]: 1.1M plays
+                  - generic [ref=e877]:
+                    - text: •
+                    - generic "Midnight Sun (+ more)" [ref=e878]:
+                      - link "Midnight Sun (+ more)" [ref=e879] [cursor=pointer]:
+                        - /url: browse/MPREb_e1YnYzuIbJl
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e882] [cursor=pointer]
+                    - button "Dislike" [ref=e891] [cursor=pointer]
+                - button "Action menu" [ref=e900] [cursor=pointer]
+            - listitem [ref=e908]:
+              - generic [ref=e909]:
+                - generic "Touch" [ref=e911]:
+                  - link "Touch" [ref=e912] [cursor=pointer]:
+                    - /url: watch?v=H5tO_9wZ0hg&list=RDAMVMH5tO_9wZ0hg
+                - generic [ref=e913]:
+                  - generic "KATSEYE • 592 million plays" [ref=e915]:
+                    - link "KATSEYE" [ref=e916] [cursor=pointer]:
+                      - /url: channel/UCX9kfYB9t0tnd6DYUC2iuKg
+                    - generic [ref=e917]: •
+                    - generic [ref=e918]: 592M plays
+                  - generic [ref=e919]:
+                    - text: •
+                    - generic "Touch" [ref=e920]:
+                      - link "Touch" [ref=e921] [cursor=pointer]:
+                        - /url: browse/MPREb_2UCFXQnxcNg
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e924] [cursor=pointer]
+                    - button "Dislike" [ref=e933] [cursor=pointer]
+                - button "Action menu" [ref=e942] [cursor=pointer]
+            - listitem [ref=e950]:
+              - generic [ref=e951]:
+                - generic "Choosin' Texas" [ref=e953]:
+                  - link "Choosin' Texas" [ref=e954] [cursor=pointer]:
+                    - /url: watch?v=xukbqwRuN5w&list=RDAMVMxukbqwRuN5w
+                - generic [ref=e955]:
+                  - generic "Ella Langley • 388 million plays" [ref=e957]:
+                    - link "Ella Langley" [ref=e958] [cursor=pointer]:
+                      - /url: channel/UCecnyZYofHiBVDJpx1XNYOQ
+                    - generic [ref=e959]: •
+                    - generic [ref=e960]: 388M plays
+                  - generic [ref=e961]:
+                    - text: •
+                    - generic "Dandelion" [ref=e962]:
+                      - link "Dandelion" [ref=e963] [cursor=pointer]:
+                        - /url: browse/MPREb_QC0L98k1tGe
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e966] [cursor=pointer]
+                    - button "Dislike" [ref=e975] [cursor=pointer]
+                - button "Action menu" [ref=e984] [cursor=pointer]
+            - listitem [ref=e992]:
+              - generic [ref=e993]:
+                - generic "Golden" [ref=e995]:
+                  - link "Golden" [ref=e996] [cursor=pointer]:
+                    - /url: watch?v=9_bTl2vvYQg&list=RDAMVM9_bTl2vvYQg
+                - generic [ref=e997]:
+                  - generic "HUNTR/X, EJAE, AUDREY NUNA & REI AMI • 3.2 billion plays" [ref=e999]:
+                    - link "HUNTR/X" [ref=e1000] [cursor=pointer]:
+                      - /url: channel/UCB-w1qXuClYVjJV49lVothw
+                    - generic [ref=e1001]: ","
+                    - link "EJAE" [ref=e1002] [cursor=pointer]:
+                      - /url: channel/UC8ulReNjDMedtLAAyxGN_qg
+                    - generic [ref=e1003]: ","
+                    - link "AUDREY NUNA" [ref=e1004] [cursor=pointer]:
+                      - /url: channel/UCcHKGatYgWu5WsQjANmqZcw
+                    - generic [ref=e1005]: "&"
+                    - link "REI AMI" [ref=e1006] [cursor=pointer]:
+                      - /url: channel/UCEFaJNuC79c53KejXNJ6FAg
+                    - generic [ref=e1007]: •
+                    - generic: 3.2B plays
+                  - generic [ref=e1008]:
+                    - text: •
+                    - generic "Golden (from the Netflix film KPop Demon Hunters)" [ref=e1009]:
+                      - link "Golden (from the Netflix film KPop Demon Hunters)" [ref=e1010] [cursor=pointer]:
+                        - /url: browse/MPREb_p4xqaimeUsk
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e1013] [cursor=pointer]
+                    - button "Dislike" [ref=e1022] [cursor=pointer]
+                - button "Action menu" [ref=e1031] [cursor=pointer]
+            - listitem [ref=e1039]:
+              - generic [ref=e1040]:
+                - generic "Beat It" [ref=e1042]:
+                  - link "Beat It" [ref=e1043] [cursor=pointer]:
+                    - /url: watch?v=WlTlUseVt7E&list=RDAMVMWlTlUseVt7E
+                - generic [ref=e1044]:
+                  - generic "Michael Jackson • 2.3 billion plays" [ref=e1046]:
+                    - link "Michael Jackson" [ref=e1047] [cursor=pointer]:
+                      - /url: channel/UCoIOOL7QKuBhQHVKL8y7BEQ
+                    - generic [ref=e1048]: •
+                    - generic [ref=e1049]: 2.3B plays
+                  - generic [ref=e1050]:
+                    - text: •
+                    - 'generic "HIStory: PAST, PRESENT AND FUTURE, BOOK I" [ref=e1051]':
+                      - 'link "HIStory: PAST, PRESENT AND FUTURE, BOOK I" [ref=e1052] [cursor=pointer]':
+                        - /url: browse/MPREb_L7mH5RJKKdI
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e1055] [cursor=pointer]
+                    - button "Dislike" [ref=e1064] [cursor=pointer]
+                - button "Action menu" [ref=e1073] [cursor=pointer]
+            - listitem [ref=e1081]:
+              - generic [ref=e1082]:
+                - generic "Hallelujah" [ref=e1084]:
+                  - link "Hallelujah" [ref=e1085] [cursor=pointer]:
+                    - /url: watch?v=Sc9SyCGobWM&list=RDAMVMSc9SyCGobWM
+                - generic [ref=e1086]:
+                  - generic "Pentatonix • 981 million plays" [ref=e1088]:
+                    - link "Pentatonix" [ref=e1089] [cursor=pointer]:
+                      - /url: channel/UC9ouIc5bVUPVzZ0X_JETPEA
+                    - generic [ref=e1090]: •
+                    - generic [ref=e1091]: 981M plays
+                  - generic [ref=e1092]:
+                    - text: •
+                    - generic "A Pentatonix Christmas (Deluxe)" [ref=e1093]:
+                      - link "A Pentatonix Christmas (Deluxe)" [ref=e1094] [cursor=pointer]:
+                        - /url: browse/MPREb_zTnUCpFlqwL
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e1097] [cursor=pointer]
+                    - button "Dislike" [ref=e1106] [cursor=pointer]
+                - button "Action menu" [ref=e1115] [cursor=pointer]
+            - listitem [ref=e1123]:
+              - generic [ref=e1124]:
+                - 'generic "Flower In A Hurricane [From GTAVI: Original Score] (feat. King Gizzard & the Lizard Wizard)" [ref=e1126]':
+                  - 'link "Flower In A Hurricane [From GTAVI: Original Score] (feat. King Gizzard & the Lizard Wizard)" [ref=e1127] [cursor=pointer]':
+                    - /url: watch?v=JWxoRY7AFSw&list=RDAMVMJWxoRY7AFSw
+                - generic [ref=e1128]:
+                  - generic "Justice, Tame Impala, SZA & Grand Theft Auto VI • 83 million plays" [ref=e1130]:
+                    - link "Justice" [ref=e1131] [cursor=pointer]:
+                      - /url: channel/UCcJLC91v0A0iD-CMUWdZkig
+                    - generic [ref=e1132]: ","
+                    - link "Tame Impala" [ref=e1133] [cursor=pointer]:
+                      - /url: channel/UCGz-eguN8tcic5kUG4s1ZgA
+                    - generic [ref=e1134]: ","
+                    - link "SZA" [ref=e1135] [cursor=pointer]:
+                      - /url: channel/UCeKDV9JgivrXehVluw5bKFA
+                    - generic [ref=e1136]: "&"
+                    - link "Grand Theft Auto VI" [ref=e1137] [cursor=pointer]:
+                      - /url: channel/UCJ97ksybdciBBv7xsFSK6HA
+                    - generic [ref=e1138]: •
+                    - generic: 83M plays
+                  - generic [ref=e1139]:
+                    - text: •
+                    - 'generic "Flower In A Hurricane (feat. Tame Impala, SZA, King Gizzard & the Lizard Wizard) [From GTAVI: Original Score]" [ref=e1140]':
+                      - 'link "Flower In A Hurricane (feat. Tame Impala, SZA, King Gizzard & the Lizard Wizard) [From GTAVI: Original Score]" [ref=e1141] [cursor=pointer]':
+                        - /url: browse/MPREb_AoD8dkgVD8o
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e1144] [cursor=pointer]
+                    - button "Dislike" [ref=e1153] [cursor=pointer]
+                - button "Action menu" [ref=e1162] [cursor=pointer]
+            - listitem [ref=e1170]:
+              - generic [ref=e1171]:
+                - generic "Santa Tell Me" [ref=e1173]:
+                  - link "Santa Tell Me" [ref=e1174] [cursor=pointer]:
+                    - /url: watch?v=2TEAh5SHZGs&list=RDAMVM2TEAh5SHZGs
+                - generic [ref=e1175]:
+                  - generic "Ariana Grande • 730 million plays" [ref=e1177]:
+                    - link "Ariana Grande" [ref=e1178] [cursor=pointer]:
+                      - /url: channel/UC0076UMUgEng8HORUw_MYHA
+                    - generic [ref=e1179]: •
+                    - generic [ref=e1180]: 730M plays
+                  - generic [ref=e1181]:
+                    - text: •
+                    - generic "Santa Tell Me" [ref=e1182]:
+                      - link "Santa Tell Me" [ref=e1183] [cursor=pointer]:
+                        - /url: browse/MPREb_OwoYaW2IZqE
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e1186] [cursor=pointer]
+                    - button "Dislike" [ref=e1195] [cursor=pointer]
+                - button "Action menu" [ref=e1204] [cursor=pointer]
+            - listitem [ref=e1212]:
+              - generic [ref=e1213]:
+                - 'generic "Big Guy (from \"The SpongeBob Movie: Search for SquarePants”)" [ref=e1215]':
+                  - 'link "Big Guy (from \"The SpongeBob Movie: Search for SquarePants”)" [ref=e1216] [cursor=pointer]':
+                    - /url: watch?v=U1NoKf33xcA&list=RDAMVMU1NoKf33xcA
+                - generic [ref=e1217]:
+                  - generic "Ice Spice • 396 million plays" [ref=e1219]:
+                    - link "Ice Spice" [ref=e1220] [cursor=pointer]:
+                      - /url: channel/UCUA7hrg4GtPogRTgHqNWA7g
+                    - generic [ref=e1221]: •
+                    - generic [ref=e1222]: 396M plays
+                  - generic [ref=e1223]:
+                    - text: •
+                    - 'generic "Big Guy (from \"The SpongeBob Movie: Search for SquarePants”)" [ref=e1224]':
+                      - 'link "Big Guy (from \"The SpongeBob Movie: Search for SquarePants”)" [ref=e1225] [cursor=pointer]':
+                        - /url: browse/MPREb_JfQjtaOgndt
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e1228] [cursor=pointer]
+                    - button "Dislike" [ref=e1237] [cursor=pointer]
+                - button "Action menu" [ref=e1246] [cursor=pointer]
+            - listitem [ref=e1254]:
+              - generic [ref=e1255]:
+                - generic "Ordinary" [ref=e1257]:
+                  - link "Ordinary" [ref=e1258] [cursor=pointer]:
+                    - /url: watch?v=TR19QSL7WuQ&list=RDAMVMTR19QSL7WuQ
+                - generic [ref=e1259]:
+                  - generic "Alex Warren • 1.2 billion plays" [ref=e1261]:
+                    - link "Alex Warren" [ref=e1262] [cursor=pointer]:
+                      - /url: channel/UCXATF3-9RFGyY-it_d2hB6A
+                    - generic [ref=e1263]: •
+                    - generic [ref=e1264]: 1.2B plays
+                  - generic [ref=e1265]:
+                    - text: •
+                    - generic "You'll Be Alright, Kid" [ref=e1266]:
+                      - link "You'll Be Alright, Kid" [ref=e1267] [cursor=pointer]:
+                        - /url: browse/MPREb_hYjtgm0cnwt
+              - generic "Action menu":
+                - generic:
+                  - generic:
+                    - button "Like" [ref=e1270] [cursor=pointer]
+                    - button "Dislike" [ref=e1279] [cursor=pointer]
+                - button "Action menu" [ref=e1288] [cursor=pointer]
+        - generic [ref=e1298]:
+          - heading "Tell us which artists you like" [level=2] [ref=e1299]
+          - generic [ref=e1301]: We'll create an experience just for you
+          - button "Let's go" [ref=e1304] [cursor=pointer]
+  - region [ref=e1333]:
+    - heading "Player" [level=2] [ref=e1334]
+    - generic "YouTube Video Player" [ref=e1337]:
+      - button [ref=e1341] [cursor=pointer]:
+        - img "Channel watermark" [ref=e1342]
+    - generic [ref=e1346]:
+      - generic "Open player page" [ref=e1347]:
+        - button "Open player page" [ref=e1348] [cursor=pointer]
+      - generic "Enter full screen" [ref=e1352]:
+        - button "Enter full screen" [ref=e1353] [cursor=pointer]
+  - toolbar "Player bar" [ref=e1358]:
+    - generic [ref=e1360]:
+      - generic "Previous" [ref=e1361]:
+        - button "Previous" [ref=e1362] [cursor=pointer]
+      - generic "Pause" [ref=e1366]:
+        - button "Pause" [ref=e1367] [cursor=pointer]
+      - generic "Next" [ref=e1371]:
+        - button "Next" [ref=e1372] [cursor=pointer]
+    - generic [ref=e1376]:
+      - generic [ref=e1377]:
+        - heading "Last Christmas" [level=2] [ref=e1378]
+        - generic [ref=e1379]:
+          - text: ·
+          - generic "Wham! • 1.1B views • 6.2M likes" [ref=e1382]:
+            - link "Wham!" [ref=e1383] [cursor=pointer]:
+              - /url: channel/UCpVKXA1YEpLtD_keJogkCwg
+            - generic [ref=e1384]: •
+            - generic [ref=e1385]: 1.1B views
+            - generic [ref=e1386]: •
+            - generic [ref=e1387]: 6.2M likes
+      - generic [ref=e1388]:
+        - button [ref=e1390] [cursor=pointer]
+        - generic "Action menu" [ref=e1398]:
+          - button "Action menu" [ref=e1400] [cursor=pointer]
+    - generic [ref=e1408]:
+      - generic [ref=e1409]:
+        - generic "Captions • On" [ref=e1410]:
+          - button "Captions • On" [ref=e1411] [cursor=pointer]
+        - generic "Sleep timer off" [ref=e1415]:
+          - button [ref=e1416] [cursor=pointer]
+        - button "More player controls" [ref=e1420]:
+          - button "More player controls" [ref=e1421] [cursor=pointer]
+      - generic "Open player page" [ref=e1425]:
+        - button "Open player page" [active] [ref=e1426] [cursor=pointer]
+    - progressbar "Seek slider" [ref=e1430] [cursor=pointer]:
+      - progressbar [aria-hidden] [ref=e1433]

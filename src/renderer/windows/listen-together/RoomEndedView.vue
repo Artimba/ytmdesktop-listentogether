@@ -10,6 +10,40 @@ const props = defineProps<{
 
 const busy = ref(false);
 const errorText = ref<string | null>(null);
+const copiedAll = ref(false);
+const copiedEntryId = ref<string | null>(null);
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function handleCopyAllLinks() {
+  const lines = props.ended.queueSnapshot.map(
+    (t) => `${t.title} — https://music.youtube.com/watch?v=${t.videoId}`,
+  );
+  if (await copyText(lines.join("\n"))) {
+    copiedAll.value = true;
+    setTimeout(() => {
+      copiedAll.value = false;
+    }, 1800);
+  }
+}
+
+async function handleCopyTrackLink(entryId: string, videoId: string) {
+  if (await copyText(`https://music.youtube.com/watch?v=${videoId}`)) {
+    copiedEntryId.value = entryId;
+    setTimeout(() => {
+      if (copiedEntryId.value === entryId) {
+        copiedEntryId.value = null;
+      }
+    }, 1500);
+  }
+}
 
 const statusTitle = computed(() => {
   switch (props.ended.reason) {
@@ -75,9 +109,6 @@ async function handleReturnToLobby() {
             >
               Host New Room with Queue
             </button>
-            <p class="lt-muted lt-action-hint">
-              Starts a new room — share the new link with friends
-            </p>
           </template>
           <button
             type="button"
@@ -93,8 +124,18 @@ async function handleReturnToLobby() {
       </div>
 
       <section v-if="ended.queueSnapshot.length > 0" class="lt-queue-snapshot">
-        <div class="lt-snapshot-heading">
-          Saved Queue ({{ ended.queueSnapshot.length }})
+        <div class="lt-snapshot-header">
+          <div class="lt-snapshot-heading">
+            Saved Queue ({{ ended.queueSnapshot.length }})
+          </div>
+          <button
+            type="button"
+            class="lt-btn lt-btn-sm lt-snapshot-copy-btn"
+            data-testid="lt-copy-saved-queue-btn"
+            @click="handleCopyAllLinks"
+          >
+            {{ copiedAll ? "Copied!" : "Copy Links" }}
+          </button>
         </div>
         <div class="lt-snapshot-list">
           <div
@@ -110,6 +151,20 @@ async function handleReturnToLobby() {
                 {{ track.author }} • Added by {{ track.addedByName }}
               </div>
             </div>
+            <button
+              type="button"
+              class="lt-icon-btn lt-snapshot-row-copy"
+              :title="
+                copiedEntryId === track.entryId
+                  ? 'Copied!'
+                  : 'Copy YouTube Music link'
+              "
+              @click="handleCopyTrackLink(track.entryId, track.videoId)"
+            >
+              <span class="material-symbols-outlined">
+                {{ copiedEntryId === track.entryId ? "check" : "content_copy" }}
+              </span>
+            </button>
           </div>
         </div>
       </section>
@@ -146,14 +201,17 @@ async function handleReturnToLobby() {
   gap: 6px;
 }
 
-.lt-action-hint {
-  margin: 0 0 4px;
-}
-
 .lt-queue-snapshot {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.lt-snapshot-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .lt-snapshot-heading {
@@ -162,6 +220,19 @@ async function handleReturnToLobby() {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: #969696;
+}
+
+.lt-snapshot-copy-btn {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.lt-snapshot-row-copy {
+  flex-shrink: 0;
+}
+
+.lt-snapshot-row-copy .material-symbols-outlined {
+  font-size: 15px;
 }
 
 .lt-snapshot-list {

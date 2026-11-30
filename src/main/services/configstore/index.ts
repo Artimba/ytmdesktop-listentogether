@@ -99,6 +99,7 @@ export default class ConfigStore extends Service {
           favoriteRooms: [],
           recentRooms: [],
           friends: [],
+          pendingFriendRemovals: [],
         },
       },
       beforeEachMigration: (store, context) => {

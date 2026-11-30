@@ -306,6 +306,17 @@ export const AppMessageSchema = Type.Union([
     targetIndex: Type.Integer({ minimum: 0, maximum: 500 }),
   }),
   Type.Object({
+    type: Type.Literal("QUEUE_SHUFFLE"),
+    scope: Type.Union([Type.Literal("all"), Type.Literal("own")]),
+  }),
+  Type.Object({
+    type: Type.Literal("QUEUE_CLEAR"),
+  }),
+  Type.Object({
+    type: Type.Literal("QUEUE_CLEAR_PEER"),
+    targetPeerId: Type.String({ minLength: 1, maxLength: 128 }),
+  }),
+  Type.Object({
     type: Type.Literal("HOST_JUMP_TRACK"),
     target: Type.Union([Type.Literal("queue"), Type.Literal("history")]),
     entryId: Type.String({ minLength: 1, maxLength: 128 }),

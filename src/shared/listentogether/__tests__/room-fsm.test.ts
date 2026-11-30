@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ListenTogetherLogger } from "../logger";
 import type { QueueTrack, Role, RoomSettings } from "../protocol";
+import { materializeQueue } from "../scheduler";
 import {
   AD_STUCK_TIMEOUT_MS,
   LOADING_BARRIER_TIMEOUT_MS,
@@ -1020,5 +1021,35 @@ describe("room-fsm: host jump, drag reorder, history, and configurable vote skip
     sim.dispatch({ type: "TRACK_ENDED", peerId: "host", seq: 2 });
     expect(sim.state.currentTrack?.addedBy).toBe("old-host");
     expect(sim.state.currentTrack?.entryId).toBe("entry-2");
+  });
+
+  it("enforces permissions for QUEUE_SHUFFLE, QUEUE_CLEAR, and QUEUE_CLEAR_PEER", () => {
+    const sim = new MultiPeerRoomSim();
+    sim.join("peer-dj", "DJ", "dj");
+    sim.join("peer-listener", "Listener", "listener");
+
+    sim.dispatch({ type: "QUEUE_ADD", actorId: "host", track: makeTrack(1, { addedBy: "host" }) });
+    sim.dispatch({ type: "QUEUE_ADD", actorId: "host", track: makeTrack(2, { addedBy: "host" }) });
+    sim.dispatch({ type: "QUEUE_ADD", actorId: "peer-dj", track: makeTrack(3, { addedBy: "peer-dj" }) });
+
+    // Listener cannot shuffle own or all; DJ cannot shuffle all
+    const before = materializeQueue(sim.state.scheduler).map((t) => t.entryId);
+    expect(before).toHaveLength(2);
+    sim.dispatch({ type: "QUEUE_SHUFFLE", actorId: "peer-listener", scope: "own" });
+    sim.dispatch({ type: "QUEUE_SHUFFLE", actorId: "peer-dj", scope: "all" });
+    expect(materializeQueue(sim.state.scheduler).map((t) => t.entryId)).toEqual(before);
+
+    // Non-admin cannot clear queue or clear another user's tracks
+    sim.dispatch({ type: "QUEUE_CLEAR", actorId: "peer-dj" });
+    sim.dispatch({ type: "QUEUE_CLEAR_PEER", actorId: "peer-dj", targetPeerId: "host" });
+    expect(materializeQueue(sim.state.scheduler)).toHaveLength(2);
+
+    // Host can clear a specific user's tracks without touching others
+    sim.dispatch({ type: "QUEUE_CLEAR_PEER", actorId: "host", targetPeerId: "peer-dj" });
+    expect(materializeQueue(sim.state.scheduler).map((t) => t.entryId)).toEqual(["entry-2"]);
+
+    // Host can clear the entire queue
+    sim.dispatch({ type: "QUEUE_CLEAR", actorId: "host" });
+    expect(materializeQueue(sim.state.scheduler)).toEqual([]);
   });
 });

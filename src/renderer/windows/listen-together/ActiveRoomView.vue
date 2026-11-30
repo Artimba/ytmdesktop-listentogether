@@ -40,6 +40,13 @@ const songInputEl = ref<HTMLInputElement | null>(null);
 const friendsOpen = ref(false);
 const historyOpen = ref(true);
 const leaveMenuOpen = ref(false);
+const queueMenuOpen = ref(false);
+const skipMenuOpen = ref(false);
+const shuffleFeedback = ref(false);
+let shuffleFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+const queueSectionEl = ref<HTMLElement | null>(null);
+const queueHeaderEl = ref<HTMLElement | null>(null);
+const queueListEl = ref<HTMLElement | null>(null);
 const openMenuPeerId = ref<string | null>(null);
 const draggedEntryId = ref<string | null>(null);
 const dragOverEntryId = ref<string | null>(null);
@@ -99,6 +106,14 @@ function closeInlineOverlays(): boolean {
     leaveMenuOpen.value = false;
     return true;
   }
+  if (queueMenuOpen.value) {
+    queueMenuOpen.value = false;
+    return true;
+  }
+  if (skipMenuOpen.value) {
+    skipMenuOpen.value = false;
+    return true;
+  }
   return false;
 }
 
@@ -115,13 +130,53 @@ function handleDocumentClick(event: MouseEvent) {
   if (leaveMenuOpen.value && !target?.closest(".lt-split-leave-wrap")) {
     leaveMenuOpen.value = false;
   }
+  if (queueMenuOpen.value && !target?.closest(".lt-split-queue-wrap")) {
+    queueMenuOpen.value = false;
+  }
+  if (skipMenuOpen.value && !target?.closest(".lt-split-skip-wrap")) {
+    skipMenuOpen.value = false;
+  }
+  if (
+    showAddForm.value &&
+    !target?.closest(".lt-add-anchor") &&
+    !target?.closest('[data-testid="lt-add-song-btn"]')
+  ) {
+    showAddForm.value = false;
+    addError.value = null;
+  }
 }
+
+async function scrollToActiveQueue(behavior: ScrollBehavior = "auto") {
+  await nextTick();
+  const container = queueSectionEl.value;
+  const list = queueListEl.value;
+  if (!container || !list) return;
+  const headerHeight = queueHeaderEl.value?.offsetHeight ?? 0;
+  const targetTop = Math.max(0, list.offsetTop - headerHeight - 4);
+  if (typeof container.scrollTo === "function") {
+    container.scrollTo({ top: targetTop, behavior });
+  } else {
+    container.scrollTop = targetTop;
+  }
+}
+
+watch(
+  () => props.room.currentTrack?.entryId,
+  (nextId, prevId) => {
+    if (nextId && nextId !== prevId && !historyOpen.value) {
+      void scrollToActiveQueue("smooth");
+    }
+  },
+);
 
 onMounted(() => {
   document.addEventListener("click", handleDocumentClick);
   remoteClockTimer = setInterval(() => {
     nowWallMs.value = Date.now();
   }, 500);
+  if (props.room.history.length > 0 && props.room.queue.length > 0) {
+    void scrollToActiveQueue("auto");
+  }
 });
 
 onUnmounted(() => {
@@ -195,7 +250,7 @@ const addButtonLabel = computed(() => {
   if (props.room.rateLimitRemainingSec > 0) {
     return `Wait ${props.room.rateLimitRemainingSec}s`;
   }
-  return "+ Add Song";
+  return "Add song";
 });
 
 const isPlaying = computed(() => props.room.anchor?.desiredState === "PLAYING");
@@ -263,7 +318,7 @@ const alertBanner = computed<AlertBanner | null>(() => {
     return {
       kind: "audio-blocked",
       icon: "volume_off",
-      text: "Audio blocked by browser",
+      text: "Audio paused — click Enable Audio to start",
       danger: true,
     };
   }
@@ -505,12 +560,34 @@ function effectiveListeningMode(
     : member.listeningMode;
 }
 
+const ownQueuedTrackCount = computed(
+  () =>
+    props.room.queue.filter((t) => t.addedBy === props.room.selfPeerId)
+      .length,
+);
+
 async function handleModerate(
   targetPeerId: string,
   action: "make-dj" | "make-listener" | "demote-clear" | "promote-host" | "kick",
 ) {
   openMenuPeerId.value = null;
   await dispatchCommand({ type: "moderateMember", targetPeerId, action });
+}
+
+async function handleClearPeerTracks(targetPeerId: string) {
+  openMenuPeerId.value = null;
+  await dispatchCommand({ type: "clearPeerTracks", targetPeerId });
+}
+
+function handleShuffleQueue(scope: "all" | "own") {
+  queueMenuOpen.value = false;
+  void dispatchCommand({ type: "shuffleQueue", scope });
+  shuffleFeedback.value = true;
+  if (shuffleFeedbackTimer) clearTimeout(shuffleFeedbackTimer);
+  shuffleFeedbackTimer = setTimeout(() => {
+    shuffleFeedback.value = false;
+    shuffleFeedbackTimer = null;
+  }, 600);
 }
 
 function handleQueueRowClick(entryId: string) {
@@ -945,77 +1022,20 @@ function handleDragEnd() {
                 </div>
               </div>
 
-              <div class="lt-np-transport">
-                <button
-                  type="button"
-                  class="lt-icon-btn"
-                  title="Add to your playlist"
-                  data-testid="lt-np-add-to-playlist-btn"
-                  @click="
-                    dispatchCommand({
-                      type: 'openAddToPlaylist',
-                      videoId: room.currentTrack.videoId,
-                    })
-                  "
-                >
-                  <span class="material-symbols-outlined">playlist_add</span>
-                </button>
-                <button
-                  type="button"
-                  class="lt-icon-btn lt-tune-toggle-btn"
-                  title="Tune out to local playback"
-                  data-testid="lt-tune-toggle-btn"
-                  @click="handleToggleTuneMode"
-                >
-                  <span class="material-symbols-outlined">headphones</span>
-                </button>
-                <button
-                  v-if="showVoteSkip"
-                  type="button"
-                  class="lt-btn lt-btn-sm lt-vote-skip-btn"
-                  :class="{ 'is-voted': selfVotedSkip }"
-                  :aria-pressed="selfVotedSkip"
-                  :title="
-                    selfVotedSkip
-                      ? 'Remove your skip vote'
-                      : 'Vote to skip this song'
-                  "
-                  data-testid="lt-vote-skip-btn"
-                  @click="dispatchCommand({ type: 'voteSkip' })"
-                >
-                  <span class="material-symbols-outlined">how_to_vote</span>
-                  <span class="lt-tabular">
-                    {{ room.skipVotes.length }}/{{ room.skipVotesRequired }}
-                  </span>
-                </button>
-                <template v-if="room.isHost">
-                  <button
-                    type="button"
-                    class="lt-icon-btn"
-                    :title="isPlaying ? 'Pause' : 'Play'"
-                    @click="
-                      dispatchCommand({
-                        type: 'hostTransport',
-                        action: isPlaying ? 'pause' : 'play',
-                      })
-                    "
-                  >
-                    <span class="material-symbols-outlined">
-                      {{ isPlaying ? "pause" : "play_arrow" }}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    class="lt-icon-btn"
-                    title="Skip track"
-                    @click="
-                      dispatchCommand({ type: 'hostTransport', action: 'skip' })
-                    "
-                  >
-                    <span class="material-symbols-outlined">skip_next</span>
-                  </button>
-                </template>
-              </div>
+              <button
+                type="button"
+                class="lt-icon-btn"
+                title="Add to your playlist"
+                data-testid="lt-np-add-to-playlist-btn"
+                @click="
+                  dispatchCommand({
+                    type: 'openAddToPlaylist',
+                    videoId: room.currentTrack.videoId,
+                  })
+                "
+              >
+                <span class="material-symbols-outlined">playlist_add</span>
+              </button>
             </div>
 
             <div class="lt-np-progress-row">
@@ -1029,6 +1049,200 @@ function handleDragEnd() {
                 {{ formatDuration(remoteElapsedSec) }} /
                 {{ formatDuration(room.currentTrack.durationSec) }}
               </span>
+            </div>
+
+            <!-- C3-B Unified Control Bar -->
+            <div class="lt-unified-bar" data-testid="lt-unified-bar">
+              <div class="lt-unified-left">
+                <button
+                  v-if="room.isHost"
+                  type="button"
+                  class="lt-icon-btn lt-unified-play-btn"
+                  :title="isPlaying ? 'Pause' : 'Play'"
+                  @click="
+                    dispatchCommand({
+                      type: 'hostTransport',
+                      action: isPlaying ? 'pause' : 'play',
+                    })
+                  "
+                >
+                  <span class="material-symbols-outlined">
+                    {{ isPlaying ? "pause" : "play_arrow" }}
+                  </span>
+                </button>
+
+                <div
+                  v-if="showVoteSkip"
+                  class="lt-split-skip-wrap"
+                >
+                  <div class="lt-split-btn">
+                    <button
+                      type="button"
+                      class="lt-btn lt-btn-sm lt-vote-skip-btn"
+                      :class="{
+                        'is-voted': selfVotedSkip,
+                        'is-split-main': room.isHost,
+                      }"
+                      :aria-pressed="selfVotedSkip"
+                      :title="
+                        selfVotedSkip
+                          ? 'Remove your skip vote'
+                          : 'Vote to skip this song'
+                      "
+                      data-testid="lt-vote-skip-btn"
+                      @click="dispatchCommand({ type: 'voteSkip' })"
+                    >
+                      <span class="material-symbols-outlined">how_to_vote</span>
+                      <span class="lt-tabular">
+                        {{ room.skipVotes.length }}/{{ room.skipVotesRequired }}
+                      </span>
+                    </button>
+                    <button
+                      v-if="room.isHost"
+                      type="button"
+                      class="lt-btn lt-btn-sm lt-vote-skip-btn is-split-arrow lt-skip-split-arrow"
+                      title="Skip options"
+                      data-testid="lt-skip-split-btn"
+                      @click.stop="
+                        skipMenuOpen = !skipMenuOpen;
+                        queueMenuOpen = false;
+                      "
+                    >
+                      <span class="material-symbols-outlined">expand_more</span>
+                    </button>
+                  </div>
+                  <div
+                    v-if="room.isHost && skipMenuOpen"
+                    class="lt-skip-menu"
+                    data-testid="lt-skip-menu"
+                  >
+                    <button
+                      type="button"
+                      class="lt-menu-item lt-menu-danger"
+                      data-testid="lt-force-skip-btn"
+                      @click="
+                        skipMenuOpen = false;
+                        dispatchCommand({
+                          type: 'hostTransport',
+                          action: 'skip',
+                        });
+                      "
+                    >
+                      <span class="material-symbols-outlined">skip_next</span>
+                      <span>Force skip</span>
+                    </button>
+                  </div>
+                </div>
+                <button
+                  v-else-if="room.isHost"
+                  type="button"
+                  class="lt-icon-btn"
+                  title="Force skip"
+                  data-testid="lt-force-skip-btn"
+                  @click="
+                    dispatchCommand({ type: 'hostTransport', action: 'skip' })
+                  "
+                >
+                  <span class="material-symbols-outlined">skip_next</span>
+                </button>
+              </div>
+
+              <div class="lt-unified-right">
+                <button
+                  type="button"
+                  class="lt-btn lt-btn-sm lt-tune-pill"
+                  title="Listen locally without leaving the room"
+                  data-testid="lt-tune-toggle-btn"
+                  @click="handleToggleTuneMode"
+                >
+                  <span class="material-symbols-outlined">headphones</span>
+                  <span>Tune out</span>
+                </button>
+
+                <div
+                  v-if="
+                    (canAddSongs && ownQueuedTrackCount >= 2) ||
+                    (room.isHost && room.queue.length > 0)
+                  "
+                  class="lt-split-queue-wrap"
+                >
+                  <div class="lt-split-btn">
+                    <button
+                      type="button"
+                      class="lt-btn lt-btn-sm lt-queue-icon-btn"
+                      :class="{
+                        'is-split-main': room.isHost,
+                        'is-action-flash': shuffleFeedback,
+                      }"
+                      :disabled="ownQueuedTrackCount < 2"
+                      :title="
+                        ownQueuedTrackCount >= 2
+                          ? 'Shuffle my songs'
+                          : 'Add 2+ songs to shuffle yours'
+                      "
+                      data-testid="lt-shuffle-own-btn"
+                      @click="handleShuffleQueue('own')"
+                    >
+                      <span class="material-symbols-outlined">
+                        {{ shuffleFeedback ? "check" : "shuffle" }}
+                      </span>
+                    </button>
+                    <button
+                      v-if="room.isHost"
+                      type="button"
+                      class="lt-btn lt-btn-sm lt-queue-icon-btn is-split-arrow"
+                      title="Host queue actions"
+                      data-testid="lt-queue-split-btn"
+                      @click.stop="
+                        queueMenuOpen = !queueMenuOpen;
+                        skipMenuOpen = false;
+                      "
+                    >
+                      <span class="material-symbols-outlined">expand_more</span>
+                    </button>
+                  </div>
+                  <div
+                    v-if="room.isHost && queueMenuOpen"
+                    class="lt-queue-menu"
+                    data-testid="lt-queue-menu"
+                  >
+                    <button
+                      v-if="room.queue.length >= 2"
+                      type="button"
+                      class="lt-menu-item"
+                      data-testid="lt-shuffle-queue-btn"
+                      @click="handleShuffleQueue('all')"
+                    >
+                      Shuffle entire queue
+                    </button>
+                    <button
+                      v-if="room.queue.length > 0"
+                      type="button"
+                      class="lt-menu-item lt-menu-danger"
+                      data-testid="lt-clear-queue-btn"
+                      @click="
+                        queueMenuOpen = false;
+                        dispatchCommand({ type: 'clearQueue' });
+                      "
+                    >
+                      Clear queue
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  v-if="canAddSongs"
+                  type="button"
+                  class="lt-btn lt-btn-sm lt-queue-icon-btn"
+                  :disabled="isAddDisabled"
+                  :title="addButtonLabel"
+                  :aria-label="addButtonLabel"
+                  data-testid="lt-add-song-btn"
+                  @click="openAddSongForm"
+                >
+                  <span class="material-symbols-outlined">add</span>
+                </button>
+              </div>
             </div>
           </div>
         </Transition>
@@ -1044,30 +1258,27 @@ function handleDragEnd() {
           }}
         </div>
       </div>
-    </section>
-
-    <!-- Zone 4: Room Queue -->
-    <section class="lt-queue-section lt-scroll">
-      <div class="lt-queue-header">
-        <span class="lt-queue-title">ROOM QUEUE ({{ room.queue.length }})</span>
-
-        <button
-          v-if="canAddSongs"
-          type="button"
-          class="lt-btn lt-btn-sm"
-          :disabled="isAddDisabled"
-          @click="openAddSongForm"
-        >
-          {{ addButtonLabel }}
-        </button>
-        <span v-else class="lt-listener-hint">Listeners can't add songs</span>
-      </div>
 
       <form
         v-if="showAddForm && canAddSongs"
-        class="lt-add-form"
+        class="lt-add-popover lt-add-anchor"
+        data-testid="lt-add-popover"
         @submit.prevent="handleSubmitSong"
       >
+        <div class="lt-invite-popover-header">
+          <span class="lt-invite-popover-title">Add Song</span>
+          <button
+            type="button"
+            class="lt-icon-btn"
+            aria-label="Close add song dialog"
+            @click="
+              showAddForm = false;
+              addError = null;
+            "
+          >
+            <span class="material-symbols-outlined">close</span>
+          </button>
+        </div>
         <input
           ref="songInputEl"
           v-model="songInput"
@@ -1100,6 +1311,112 @@ function handleDragEnd() {
         </div>
         <p v-if="addError" class="lt-error-text">{{ addError }}</p>
       </form>
+    </section>
+
+    <!-- Zone 4: Room Queue -->
+    <section ref="queueSectionEl" class="lt-queue-section lt-scroll">
+      <div
+        v-if="room.currentTrack && room.listeningMode !== 'local'"
+        ref="queueHeaderEl"
+        class="lt-queue-caption-row"
+      >
+        <span class="lt-queue-title">UP NEXT</span>
+        <span class="lt-queue-count-caption lt-tabular">
+          {{
+            !canAddSongs
+              ? "Listeners can't add songs"
+              : `${room.queue.length} ${room.queue.length === 1 ? "song" : "songs"}`
+          }}
+        </span>
+      </div>
+
+      <div v-else ref="queueHeaderEl" class="lt-queue-header">
+        <span class="lt-queue-title">ROOM QUEUE ({{ room.queue.length }})</span>
+
+        <div class="lt-queue-actions">
+          <div
+            v-if="
+              (canAddSongs && ownQueuedTrackCount >= 2) ||
+              (room.isHost && room.queue.length > 0)
+            "
+            class="lt-split-queue-wrap"
+          >
+            <div class="lt-split-btn">
+              <button
+                type="button"
+                class="lt-btn lt-btn-sm lt-queue-icon-btn"
+                :class="{
+                  'is-split-main': room.isHost,
+                  'is-action-flash': shuffleFeedback,
+                }"
+                :disabled="ownQueuedTrackCount < 2"
+                :title="
+                  ownQueuedTrackCount >= 2
+                    ? 'Shuffle my songs'
+                    : 'Add 2+ songs to shuffle yours'
+                "
+                data-testid="lt-shuffle-own-btn"
+                @click="handleShuffleQueue('own')"
+              >
+                <span class="material-symbols-outlined">
+                  {{ shuffleFeedback ? "check" : "shuffle" }}
+                </span>
+              </button>
+              <button
+                v-if="room.isHost"
+                type="button"
+                class="lt-btn lt-btn-sm lt-queue-icon-btn is-split-arrow"
+                title="Host queue actions"
+                data-testid="lt-queue-split-btn"
+                @click.stop="queueMenuOpen = !queueMenuOpen"
+              >
+                <span class="material-symbols-outlined">expand_more</span>
+              </button>
+            </div>
+            <div
+              v-if="room.isHost && queueMenuOpen"
+              class="lt-queue-menu"
+              data-testid="lt-queue-menu"
+            >
+              <button
+                v-if="room.queue.length >= 2"
+                type="button"
+                class="lt-menu-item"
+                data-testid="lt-shuffle-queue-btn"
+                @click="handleShuffleQueue('all')"
+              >
+                Shuffle entire queue
+              </button>
+              <button
+                v-if="room.queue.length > 0"
+                type="button"
+                class="lt-menu-item lt-menu-danger"
+                data-testid="lt-clear-queue-btn"
+                @click="
+                  queueMenuOpen = false;
+                  dispatchCommand({ type: 'clearQueue' });
+                "
+              >
+                Clear queue
+              </button>
+            </div>
+          </div>
+
+          <button
+            v-if="canAddSongs"
+            type="button"
+            class="lt-btn lt-btn-sm lt-queue-icon-btn"
+            :disabled="isAddDisabled"
+            :title="addButtonLabel"
+            :aria-label="addButtonLabel"
+            data-testid="lt-add-song-btn"
+            @click="openAddSongForm"
+          >
+            <span class="material-symbols-outlined">add</span>
+          </button>
+          <span v-else class="lt-listener-hint">Listeners can't add songs</span>
+        </div>
+      </div>
 
       <div
         v-if="room.history.length > 0"
@@ -1186,6 +1503,7 @@ function handleDragEnd() {
 
       <div
         v-if="room.queue.length > 0"
+        ref="queueListEl"
         class="lt-queue-list"
         data-testid="lt-queue-list"
       >
@@ -1505,16 +1823,28 @@ function handleDragEnd() {
           </div>
 
           <div class="lt-member-actions">
-            <span
+            <button
               v-if="
                 member.peerId !== room.selfPeerId &&
                 room.friendPubKeys.includes(member.peerId)
               "
-              class="material-symbols-outlined lt-friend-badge-icon"
-              title="Friend"
+              type="button"
+              class="lt-icon-btn"
+              title="Remove friend"
+              @click="
+                dispatchCommand({
+                  type: 'removeFriend',
+                  pubKeyB64: member.peerId,
+                })
+              "
             >
-              how_to_reg
-            </span>
+              <span
+                class="material-symbols-outlined lt-friend-badge-icon"
+                title="Friend"
+              >
+                how_to_reg
+              </span>
+            </button>
             <span
               v-else-if="
                 member.peerId !== room.selfPeerId &&
@@ -1537,6 +1867,21 @@ function handleDragEnd() {
               "
             >
               <span class="material-symbols-outlined">person_add</span>
+            </button>
+
+            <button
+              v-if="
+                room.isHost &&
+                member.peerId === room.selfPeerId &&
+                memberHasQueuedTracks(member.peerId)
+              "
+              type="button"
+              class="lt-icon-btn"
+              title="Clear my songs"
+              data-testid="lt-clear-own-tracks-btn"
+              @click="handleClearPeerTracks(member.peerId)"
+            >
+              <span class="material-symbols-outlined">delete_sweep</span>
             </button>
 
             <div
@@ -1578,6 +1923,15 @@ function handleDragEnd() {
                   Make Listener &amp; Clear Queue
                 </button>
               </template>
+              <button
+                v-if="memberHasQueuedTracks(member.peerId)"
+                type="button"
+                class="lt-menu-item"
+                data-testid="lt-clear-member-tracks-btn"
+                @click="handleClearPeerTracks(member.peerId)"
+              >
+                Clear Songs
+              </button>
               <button
                 type="button"
                 class="lt-menu-item"
@@ -2048,32 +2402,164 @@ function handleDragEnd() {
   word-break: break-word;
 }
 
-.lt-np-transport {
+.lt-unified-bar {
+  margin-top: 8px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: #181818;
+  border: 1px solid #262626;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.lt-unified-left,
+.lt-unified-right {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
+  min-width: 0;
   flex-shrink: 0;
+}
+
+.lt-unified-play-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: #242424;
+  color: #eeeeee;
+}
+
+.lt-unified-play-btn .material-symbols-outlined {
+  font-size: 16px;
+}
+
+.lt-split-skip-wrap {
+  position: relative;
+  display: inline-flex;
 }
 
 .lt-vote-skip-btn {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 2px 7px;
+  padding: 0 6px;
+  min-height: 24px;
+  border-radius: 999px;
   font-size: 11px;
-  color: #bbbbbb;
-  border-color: #2f2f2f;
-  background-color: #141414;
+  color: #cccccc;
+  border-color: #2c2c2c;
+  background-color: transparent;
 }
 
 .lt-vote-skip-btn .material-symbols-outlined {
   font-size: 14px;
 }
 
+.lt-vote-skip-btn.is-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
+}
+
+.lt-vote-skip-btn.is-split-arrow {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding: 0 3px;
+}
+
+.lt-skip-split-arrow .material-symbols-outlined {
+  font-size: 14px;
+  color: #ff8a80;
+}
+
+.lt-skip-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  min-width: 132px;
+  background: #161616;
+  border: 1px solid #2c2c2c;
+  border-radius: 6px;
+  padding: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  z-index: 20;
+}
+
+.lt-skip-menu .lt-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lt-skip-menu .material-symbols-outlined {
+  font-size: 15px;
+}
+
 .lt-vote-skip-btn.is-voted {
   color: #ff8a80;
   border-color: rgba(244, 67, 54, 0.55);
   background-color: rgba(244, 67, 54, 0.16);
+}
+
+.lt-tune-pill {
+  min-height: 24px;
+  padding: 0 7px;
+  gap: 3px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: #cccccc;
+  border-color: #2c2c2c;
+  background-color: transparent;
+}
+
+.lt-tune-pill .material-symbols-outlined {
+  font-size: 13px;
+}
+
+.lt-unified-bar .lt-queue-icon-btn {
+  min-height: 24px;
+  padding: 0 5px;
+  border-radius: 999px;
+}
+
+.lt-unified-bar .lt-queue-icon-btn.is-split-main {
+  border-radius: 999px 0 0 999px;
+}
+
+.lt-unified-bar .lt-queue-icon-btn.is-split-arrow {
+  border-radius: 0 999px 999px 0;
+  padding: 0 3px;
+}
+
+@media (max-width: 280px) {
+  .lt-unified-bar {
+    flex-wrap: wrap;
+    border-radius: 16px;
+  }
+}
+
+.lt-queue-caption-row {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: #0f0f0f;
+  padding: 4px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lt-queue-count-caption {
+  font-size: 11px;
+  color: #777777;
 }
 
 .lt-np-progress-row {
@@ -2127,11 +2613,80 @@ function handleDragEnd() {
 }
 
 .lt-queue-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: #181818;
+  border: 1px solid #262626;
+  border-radius: 10px;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.lt-queue-icon-btn.is-action-flash {
+  color: #4caf50;
+  border-color: rgba(76, 175, 80, 0.5);
+  background-color: rgba(76, 175, 80, 0.14);
+}
+
+.lt-queue-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.lt-split-queue-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.lt-queue-icon-btn {
+  padding: 0 7px;
+  min-height: 26px;
+  color: #cccccc;
+  border-color: #2c2c2c;
+  background-color: transparent;
+}
+
+.lt-queue-icon-btn .material-symbols-outlined {
+  font-size: 16px;
+}
+
+.lt-queue-icon-btn.is-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
+}
+
+.lt-queue-icon-btn.is-split-arrow {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding: 0 4px;
+}
+
+.lt-queue-icon-btn.is-split-arrow .material-symbols-outlined {
+  font-size: 14px;
+}
+
+.lt-queue-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 156px;
+  background: #161616;
+  border: 1px solid #2c2c2c;
+  border-radius: 6px;
+  padding: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  z-index: 20;
 }
 
 .lt-queue-title {
@@ -2146,14 +2701,20 @@ function handleDragEnd() {
   color: #888888;
 }
 
-.lt-add-form {
+.lt-add-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 8px;
+  right: 8px;
+  z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid #212121;
-  border-radius: 6px;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid #323232;
+  border-radius: 8px;
   background-color: #111111;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.78);
 }
 
 .lt-add-form-actions {

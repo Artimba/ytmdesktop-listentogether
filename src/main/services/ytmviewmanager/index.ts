@@ -204,12 +204,7 @@ export default class YTMViewManager extends EventEmitterService<YTMViewManagerEv
           devTools: !app.isPackaged
             ? true
             : configStore.get("developer.enableDevTools"),
-          autoplayPolicy: listenTogetherPendingColdStart
-            ? "no-user-gesture-required"
-            : configStore.get("playback.continueWhereYouLeftOff") &&
-                configStore.get("playback.continueWhereYouLeftOffPaused")
-              ? "document-user-activation-required"
-              : "no-user-gesture-required",
+          autoplayPolicy: "no-user-gesture-required",
         },
       },
     });

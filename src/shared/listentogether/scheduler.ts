@@ -1036,6 +1036,129 @@ export function jumpToQueuedTrack(
   return { track: null, state };
 }
 
+function shuffleArray<T>(
+  items: readonly T[],
+  rng: () => number = Math.random,
+): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+export function shuffleQueue(
+  state: SchedulerState,
+  scope: "all" | "own",
+  actorPeerId: string,
+  logger: ListenTogetherLogger = noopLogger,
+  rng: () => number = Math.random,
+): { ok: boolean; state: SchedulerState } {
+  if (scope === "own") {
+    const ownQueue = state.perDjQueues[actorPeerId];
+    if (!ownQueue || ownQueue.length < 2) {
+      return { ok: false, state };
+    }
+    const shuffledOwn = shuffleArray(ownQueue, rng);
+    const nextPerDjQueues: Record<string, QueueTrack[]> = {
+      ...state.perDjQueues,
+      [actorPeerId]: shuffledOwn,
+    };
+
+    let nextFifoOrder = state.fifoOrder;
+    if (state.mode === "fifo" && state.fifoOrder.length > 0) {
+      const ownIds = new Set(ownQueue.map((t) => t.entryId));
+      const ownPositions: number[] = [];
+      const ownFifoIds: string[] = [];
+      state.fifoOrder.forEach((id, idx) => {
+        if (ownIds.has(id)) {
+          ownPositions.push(idx);
+          ownFifoIds.push(id);
+        }
+      });
+      if (ownFifoIds.length >= 2) {
+        const shuffledFifoIds = shuffleArray(ownFifoIds, rng);
+        nextFifoOrder = [...state.fifoOrder];
+        ownPositions.forEach((pos, idx) => {
+          nextFifoOrder[pos] = shuffledFifoIds[idx];
+        });
+      }
+    }
+
+    logger.info?.("Shuffled own tracks in scheduler", {
+      actorPeerId,
+      mode: state.mode,
+      count: shuffledOwn.length,
+    });
+
+    return {
+      ok: true,
+      state: {
+        ...state,
+        perDjQueues: nextPerDjQueues,
+        fifoOrder: nextFifoOrder,
+      },
+    };
+  }
+
+  const totalDjTracks = Object.values(state.perDjQueues).reduce(
+    (sum, q) => sum + q.length,
+    0,
+  );
+  if (totalDjTracks < 2) {
+    return { ok: false, state };
+  }
+
+  const nextPerDjQueues: Record<string, QueueTrack[]> = {};
+  for (const [djId, queue] of Object.entries(state.perDjQueues)) {
+    nextPerDjQueues[djId] =
+      queue.length >= 2 ? shuffleArray(queue, rng) : [...queue];
+  }
+
+  const nextFifoOrder =
+    state.mode === "fifo" && state.fifoOrder.length >= 2
+      ? shuffleArray(state.fifoOrder, rng)
+      : state.fifoOrder;
+
+  logger.info?.("Shuffled entire queue in scheduler", {
+    actorPeerId,
+    mode: state.mode,
+    totalDjTracks,
+  });
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      perDjQueues: nextPerDjQueues,
+      fifoOrder: nextFifoOrder,
+    },
+  };
+}
+
+export function clearQueue(
+  state: SchedulerState,
+  logger: ListenTogetherLogger = noopLogger,
+): SchedulerState {
+  const clearedCount =
+    state.pinnedNext.length +
+    Object.values(state.perDjQueues).reduce((sum, q) => sum + q.length, 0);
+
+  logger.info?.("Cleared room queue in scheduler", {
+    clearedCount,
+  });
+
+  return {
+    ...state,
+    perDjQueues: {},
+    djNextRound: {},
+    currentRound: 0,
+    fifoOrder: [],
+    pinnedNext: [],
+  };
+}
+
 export function purgePeerTracks(
   state: SchedulerState,
   peerId: string,

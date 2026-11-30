@@ -65,6 +65,8 @@ const config: ForgeConfig = {
       options: {
         categories: ["AudioVideo", "Audio"],
         icon: "src/assets/icons/ytmd.png",
+        desktopName: "youtube-music-desktop-app.desktop",
+        desktopFile: "resources/linux/youtube-music-desktop-app.desktop",
       },
     }),
   ],

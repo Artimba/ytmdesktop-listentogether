@@ -2,6 +2,14 @@ export function createStyleSheet() {
   const css = document.createElement("style");
   css.appendChild(
     document.createTextNode(`
+      ytmusic-nav-bar .left-content {
+        min-width: max-content !important;
+      }
+
+      ytmusic-player-bar[player-page-open] {
+        right: 0 !important;
+      }
+
       .ytmd-history-back {
         margin: 0 2px 0 18px;
       }
@@ -12,6 +20,7 @@ export function createStyleSheet() {
 
       .ytmd-history-back, .ytmd-history-forward {
         cursor: pointer;
+        flex-shrink: 0;
         font-size: 24px;
         color: rgba(255, 255, 255, 0.5);
       }

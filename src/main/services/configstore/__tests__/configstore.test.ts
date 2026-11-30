@@ -70,6 +70,7 @@ describe("ConfigStore defaults and >=2.2.0 migration", () => {
       favoriteRooms: [],
       recentRooms: [],
       friends: [],
+      pendingFriendRemovals: [],
     });
     expect(store.get("listenTogether.displayName")).toBe("");
     expect(store.get("listenTogether.signalingUrl")).toBeNull();
@@ -155,6 +156,7 @@ describe("ConfigStore defaults and >=2.2.0 migration", () => {
       favoriteRooms: [],
       recentRooms: [],
       friends: [],
+      pendingFriendRemovals: [],
     });
   });
 });

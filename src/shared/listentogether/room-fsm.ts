@@ -11,6 +11,7 @@ import {
   type RoomSettings,
 } from "./protocol";
 import {
+  clearQueue,
   createSchedulerState,
   dequeueNextTrack,
   dismissAutoplayNext,
@@ -26,6 +27,7 @@ import {
   setAutoplayCandidates,
   setSchedulerMode,
   shouldPreemptForDjAdd,
+  shuffleQueue,
   unpinTrack,
   type SchedulerState,
 } from "./scheduler";
@@ -93,6 +95,13 @@ export type RoomEvent =
       entryId: string;
       targetIndex: number;
     }
+  | {
+      type: "QUEUE_SHUFFLE";
+      actorId: string;
+      scope: "all" | "own";
+    }
+  | { type: "QUEUE_CLEAR"; actorId: string }
+  | { type: "QUEUE_CLEAR_PEER"; actorId: string; targetPeerId: string }
   | {
       type: "HOST_JUMP_TRACK";
       actorId: string;
@@ -912,6 +921,72 @@ export function reduceRoomEvent(
       const nextState: RoomState = {
         ...state,
         scheduler: res.state,
+      };
+      emitQueueUpdated(nextState, effects);
+      return { state: nextState, effects };
+    }
+
+    case "QUEUE_SHUFFLE": {
+      const member = state.members[event.actorId];
+      const allowed =
+        event.scope === "all"
+          ? isAdmin(state, event.actorId)
+          : isAdmin(state, event.actorId) || member?.role === "dj";
+      if (!allowed) {
+        logger.warn?.("Ignored QUEUE_SHUFFLE from unauthorized peer", {
+          actorId: event.actorId,
+          scope: event.scope,
+        });
+        return { state, effects };
+      }
+      const res = shuffleQueue(
+        state.scheduler,
+        event.scope,
+        event.actorId,
+        logger,
+      );
+      if (!res.ok) {
+        return { state, effects };
+      }
+      const nextState: RoomState = {
+        ...state,
+        scheduler: res.state,
+      };
+      emitQueueUpdated(nextState, effects);
+      return { state: nextState, effects };
+    }
+
+    case "QUEUE_CLEAR": {
+      if (!isAdmin(state, event.actorId)) {
+        logger.warn?.("Ignored QUEUE_CLEAR from non-admin", {
+          actorId: event.actorId,
+        });
+        return { state, effects };
+      }
+      const nextState: RoomState = {
+        ...state,
+        scheduler: clearQueue(state.scheduler, logger),
+      };
+      emitQueueUpdated(nextState, effects);
+      return { state: nextState, effects };
+    }
+
+    case "QUEUE_CLEAR_PEER": {
+      if (!isAdmin(state, event.actorId)) {
+        logger.warn?.("Ignored QUEUE_CLEAR_PEER from non-admin", {
+          actorId: event.actorId,
+          targetPeerId: event.targetPeerId,
+        });
+        return { state, effects };
+      }
+      const nextState: RoomState = {
+        ...state,
+        scheduler: purgePeerTracks(
+          state.scheduler,
+          event.targetPeerId,
+          logger,
+          "purge",
+        ),
       };
       emitQueueUpdated(nextState, effects);
       return { state: nextState, effects };

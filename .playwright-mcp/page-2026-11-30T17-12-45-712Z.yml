@@ -1,0 +1,322 @@
+- generic [ref=e3]:
+  - navigation [ref=e5]:
+    - generic [ref=e6]:
+      - button "Guide" [ref=e8] [cursor=pointer]
+      - link "Home" [ref=e13] [cursor=pointer]:
+        - /url: /
+      - generic [ref=e15]: west
+      - generic [ref=e16]: east
+    - search [ref=e18]:
+      - generic "Search" [ref=e19] [cursor=pointer]:
+        - generic "Initiate search" [ref=e21]:
+          - button "Initiate search" [ref=e22]
+    - generic [ref=e26]:
+      - generic "History" [ref=e29] [cursor=pointer]:
+        - button [ref=e30]
+      - generic "Settings" [ref=e34]:
+        - button [ref=e35] [cursor=pointer]
+      - link "Sign in" [ref=e39] [cursor=pointer]:
+        - /url: https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26hl%3Den%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252Fwatch%253Fv%253DE8gmARGvPlI%2526list%253DRDCLAK5uy_kOeihDkxwRjMxrIyvzrY3K-iUiWeaxZhY%26feature%3D__FEATURE__&hl=en
+  - generic [ref=e43]:
+    - generic [ref=e45]:
+      - link "Home" [ref=e47] [cursor=pointer]
+      - link "Explore" [ref=e55] [cursor=pointer]
+      - link "Library" [ref=e63] [cursor=pointer]
+    - generic [ref=e70] [cursor=pointer]: Sign in
+  - main [ref=e76]:
+    - generic [ref=e77]:
+      - region [ref=e79]:
+        - generic "YouTube Video Player" [ref=e82]:
+          - button "Play" [ref=e86] [cursor=pointer]
+          - generic:
+            - button "Show cards" [ref=e88] [cursor=pointer]
+            - button [ref=e93] [cursor=pointer]:
+              - img "Channel watermark" [ref=e94]
+        - generic [ref=e96]:
+          - generic "Open mini player" [ref=e97]:
+            - button "Open mini player" [ref=e98] [cursor=pointer]
+          - generic "Enter full screen" [ref=e102]:
+            - button "Enter full screen" [ref=e103] [cursor=pointer]
+      - generic [ref=e107]:
+        - tablist [ref=e108]:
+          - generic [ref=e110]:
+            - tab "Up next" [selected] [ref=e112] [cursor=pointer]
+            - tab "Lyrics" [ref=e114] [cursor=pointer]
+            - tab "Comments" [ref=e116] [cursor=pointer]
+            - tab "Related" [ref=e118] [cursor=pointer]
+        - generic [ref=e121]:
+          - generic [ref=e122]:
+            - generic [ref=e123]:
+              - generic "Playing from" [ref=e124]
+              - generic "Christmas Hits" [ref=e125]
+            - tab "Save" [ref=e129] [cursor=pointer]
+          - generic [ref=e135]:
+            - generic [ref=e136]:
+              - button "Play Last Christmas" [ref=e142]:
+                - generic [ref=e143] [cursor=pointer]
+              - generic [ref=e147]:
+                - generic "Last Christmas" [ref=e148]
+                - generic "Wham!" [ref=e150]
+              - generic "Action menu":
+                - button "Action menu" [ref=e152] [cursor=pointer]
+              - generic "4 minutes, 39 seconds" [ref=e160]: 4:39
+            - generic [ref=e161]:
+              - button "Play All I Want for Christmas Is You (Make My Wish Come True Edition)" [ref=e167]:
+                - generic [ref=e168] [cursor=pointer]
+              - generic [ref=e172]:
+                - generic "All I Want for Christmas Is You (Make My Wish Come True Edition)" [ref=e173]
+                - generic "Mariah Carey" [ref=e175]
+              - generic "Action menu":
+                - button "Action menu" [ref=e177] [cursor=pointer]
+              - generic "4 minutes, 3 seconds" [ref=e185]: 4:03
+            - generic [ref=e186]:
+              - button "Play Snowman" [ref=e192]:
+                - generic [ref=e193] [cursor=pointer]
+              - generic [ref=e197]:
+                - generic "Snowman" [ref=e198]
+                - generic "Sia" [ref=e200]
+              - generic "Action menu":
+                - button "Action menu" [ref=e202] [cursor=pointer]
+              - generic "2 minutes, 53 seconds" [ref=e210]: 2:53
+            - generic [ref=e211]:
+              - button "Play Rockin' Around The Christmas Tree" [ref=e217]:
+                - generic [ref=e218] [cursor=pointer]
+              - generic [ref=e222]:
+                - generic "Rockin' Around The Christmas Tree" [ref=e223]
+                - generic "Brenda Lee" [ref=e225]
+              - generic "Action menu":
+                - button "Action menu" [ref=e227] [cursor=pointer]
+              - generic "2 minutes, 9 seconds" [ref=e235]: 2:09
+            - generic [ref=e236]:
+              - button "Play Underneath the Tree (Official Lyric Video)" [ref=e242]:
+                - generic [ref=e243] [cursor=pointer]
+              - generic [ref=e247]:
+                - generic "Underneath the Tree (Official Lyric Video)" [ref=e248]
+                - generic "Kelly Clarkson" [ref=e250]
+              - generic "Action menu":
+                - button "Action menu" [ref=e252] [cursor=pointer]
+              - generic "4 minutes, 6 seconds" [ref=e260]: 4:06
+            - generic [ref=e261]:
+              - button "Play It's Beginning to Look a Lot like Christmas" [ref=e267]:
+                - generic [ref=e268] [cursor=pointer]
+              - generic [ref=e272]:
+                - generic "It's Beginning to Look a Lot like Christmas" [ref=e273]
+                - generic "Michael Bublé" [ref=e275]
+              - generic "Action menu":
+                - button "Action menu" [ref=e277] [cursor=pointer]
+              - generic "3 minutes, 28 seconds" [ref=e285]: 3:28
+            - generic [ref=e286]:
+              - button "Play Bobby Helms - Jingle Bell Rock (Official Video)" [ref=e292]:
+                - generic [ref=e293] [cursor=pointer]
+              - generic [ref=e297]:
+                - generic "Bobby Helms - Jingle Bell Rock (Official Video)" [ref=e298]
+                - generic "Bobby Helms" [ref=e300]
+              - generic "Action menu":
+                - button "Action menu" [ref=e302] [cursor=pointer]
+              - generic "2 minutes, 26 seconds" [ref=e310]: 2:26
+            - generic [ref=e311]:
+              - button "Play Santa Tell Me" [ref=e317]:
+                - generic [ref=e318] [cursor=pointer]
+              - generic [ref=e322]:
+                - generic "Santa Tell Me" [ref=e323]
+                - generic "Ariana Grande" [ref=e325]
+              - generic "Action menu":
+                - button "Action menu" [ref=e327] [cursor=pointer]
+              - generic "5 minutes, 40 seconds" [ref=e335]: 5:40
+            - generic [ref=e336]:
+              - button "Play Let It Snow! Let It Snow! Let It Snow!" [ref=e342]:
+                - generic [ref=e343] [cursor=pointer]
+              - generic [ref=e347]:
+                - generic "Let It Snow! Let It Snow! Let It Snow!" [ref=e348]
+                - generic "Dean Martin" [ref=e350]
+              - generic "Action menu":
+                - button "Action menu" [ref=e352] [cursor=pointer]
+              - generic "1 minute, 57 seconds" [ref=e360]: 1:57
+            - generic [ref=e361]:
+              - button "Play Sleigh Ride" [ref=e367]:
+                - generic [ref=e368] [cursor=pointer]
+              - generic [ref=e372]:
+                - generic "Sleigh Ride" [ref=e373]
+                - generic "The Ronettes" [ref=e375]
+              - generic "Action menu":
+                - button "Action menu" [ref=e377] [cursor=pointer]
+              - generic "3 minutes, 2 seconds" [ref=e385]: 3:02
+            - generic [ref=e386]:
+              - button "Play Christmas (Baby Please Come Home) (Official Lyric Video)" [ref=e392]:
+                - generic [ref=e393] [cursor=pointer]
+              - generic [ref=e397]:
+                - generic "Christmas (Baby Please Come Home) (Official Lyric Video)" [ref=e398]
+                - generic "Mariah Carey" [ref=e400]
+              - generic "Action menu":
+                - button "Action menu" [ref=e402] [cursor=pointer]
+              - generic "2 minutes, 37 seconds" [ref=e410]: 2:37
+            - generic [ref=e411]:
+              - button "Play The Christmas Song (Merry Christmas To You)" [ref=e417]:
+                - generic [ref=e418] [cursor=pointer]
+              - generic [ref=e422]:
+                - generic "The Christmas Song (Merry Christmas To You)" [ref=e423]
+                - generic "Nat King Cole" [ref=e425]
+              - generic "Action menu":
+                - button "Action menu" [ref=e427] [cursor=pointer]
+              - generic "3 minutes, 31 seconds" [ref=e435]: 3:31
+            - generic [ref=e436]:
+              - button "Play Have Yourself A Merry Little Christmas" [ref=e442]:
+                - generic [ref=e443] [cursor=pointer]
+              - generic [ref=e447]:
+                - generic "Have Yourself A Merry Little Christmas" [ref=e448]
+                - generic "Frank Sinatra" [ref=e450]
+              - generic "Action menu":
+                - button "Action menu" [ref=e452] [cursor=pointer]
+              - generic "3 minutes, 36 seconds" [ref=e460]: 3:36
+            - generic [ref=e461]:
+              - button "Play It's the Most Wonderful Time of the Year" [ref=e467]:
+                - generic [ref=e468] [cursor=pointer]
+              - generic [ref=e472]:
+                - generic "It's the Most Wonderful Time of the Year" [ref=e473]
+                - generic "Andy Williams" [ref=e475]
+              - generic "Action menu":
+                - button "Action menu" [ref=e477] [cursor=pointer]
+              - generic "2 minutes, 32 seconds" [ref=e485]: 2:32
+            - generic [ref=e486]:
+              - button "Play Feliz Navidad (Official Audio)" [ref=e492]:
+                - generic [ref=e493] [cursor=pointer]
+              - generic [ref=e497]:
+                - generic "Feliz Navidad (Official Audio)" [ref=e498]
+                - generic "José Feliciano" [ref=e500]
+              - generic "Action menu":
+                - button "Action menu" [ref=e502] [cursor=pointer]
+              - generic "3 minutes, 4 seconds" [ref=e510]: 3:04
+            - generic [ref=e511]:
+              - button "Play Do You Hear What I Hear?" [ref=e517]:
+                - generic [ref=e518] [cursor=pointer]
+              - generic [ref=e522]:
+                - generic "Do You Hear What I Hear?" [ref=e523]
+                - generic "Andrea Bocelli, Matteo Bocelli & Virginia Bocelli" [ref=e525]:
+                  - generic [ref=e526]: Andrea Bocelli
+                  - generic [ref=e527]: ","
+                  - generic [ref=e528]: Matteo Bocelli
+                  - generic [ref=e529]: "&"
+                  - generic [ref=e530]: Virginia Bocelli
+              - generic "Action menu":
+                - button "Action menu" [ref=e532] [cursor=pointer]
+              - generic "3 minutes" [ref=e540]: 3:00
+            - generic [ref=e541]:
+              - button "Play Merry Christmas, Happy Holidays (Official HD Video)" [ref=e547]:
+                - generic [ref=e548] [cursor=pointer]
+              - generic [ref=e552]:
+                - generic "Merry Christmas, Happy Holidays (Official HD Video)" [ref=e553]
+                - generic "*NSYNC" [ref=e555]
+              - generic "Action menu":
+                - button "Action menu" [ref=e557] [cursor=pointer]
+              - generic "4 minutes, 38 seconds" [ref=e565]: 4:38
+            - generic [ref=e566]:
+              - button "Play I'll Be Home (Official Yule Log Video)" [ref=e572]:
+                - generic [ref=e573] [cursor=pointer]
+              - generic [ref=e577]:
+                - generic "I'll Be Home (Official Yule Log Video)" [ref=e578]
+                - generic "Meghan Trainor" [ref=e580]
+              - generic "Action menu":
+                - button "Action menu" [ref=e582] [cursor=pointer]
+              - generic "3 minutes, 41 seconds" [ref=e590]: 3:41
+            - generic [ref=e591]:
+              - button "Play Happy Xmas (War Is Over)" [ref=e597]:
+                - generic [ref=e598] [cursor=pointer]
+              - generic [ref=e602]:
+                - generic "Happy Xmas (War Is Over)" [ref=e603]
+                - generic "John Lennon & Yoko Ono" [ref=e605]:
+                  - generic [ref=e606]: John Lennon
+                  - generic [ref=e607]: "&"
+                  - generic [ref=e608]: Yoko Ono
+              - generic "Action menu":
+                - button "Action menu" [ref=e610] [cursor=pointer]
+              - generic "3 minutes, 34 seconds" [ref=e618]: 3:34
+            - generic [ref=e619]:
+              - button "Play Please Come Home for Christmas" [ref=e625]:
+                - generic [ref=e626] [cursor=pointer]
+              - generic [ref=e630]:
+                - generic "Please Come Home for Christmas" [ref=e631]
+                - generic "Eagles" [ref=e633]
+              - generic "Action menu":
+                - button "Action menu" [ref=e635] [cursor=pointer]
+              - generic "2 minutes, 58 seconds" [ref=e643]: 2:58
+            - generic [ref=e644]:
+              - button "Play Jackson 5 - I Saw Mommy Kissing Santa Claus (Official Video)" [ref=e650]:
+                - generic [ref=e651] [cursor=pointer]
+              - generic [ref=e655]:
+                - generic "Jackson 5 - I Saw Mommy Kissing Santa Claus (Official Video)" [ref=e656]
+                - generic "Jackson 5" [ref=e658]
+              - generic "Action menu":
+                - button "Action menu" [ref=e660] [cursor=pointer]
+              - generic "2 minutes, 59 seconds" [ref=e668]: 2:59
+            - generic [ref=e669]:
+              - button "Play Mistletoe (Official Music Video)" [ref=e675]:
+                - generic [ref=e676] [cursor=pointer]
+              - generic [ref=e680]:
+                - generic "Mistletoe (Official Music Video)" [ref=e681]
+                - generic "Justin Bieber" [ref=e683]
+              - generic "Action menu":
+                - button "Action menu" [ref=e685] [cursor=pointer]
+              - generic "3 minutes, 4 seconds" [ref=e693]: 3:04
+            - generic [ref=e694]:
+              - button "Play Santa Claus Is Comin' To Town (Official Audio)" [ref=e700]:
+                - generic [ref=e701] [cursor=pointer]
+              - generic [ref=e705]:
+                - generic "Santa Claus Is Comin' To Town (Official Audio)" [ref=e706]
+                - generic "Bruce Springsteen" [ref=e708]
+              - generic "Action menu":
+                - button "Action menu" [ref=e710] [cursor=pointer]
+              - generic "4 minutes, 29 seconds" [ref=e718]: 4:29
+            - generic [ref=e719]:
+              - button "Play Wonderful Christmastime" [ref=e725]:
+                - generic [ref=e726] [cursor=pointer]
+              - generic [ref=e730]:
+                - generic "Wonderful Christmastime" [ref=e731]
+                - generic "Paul McCartney" [ref=e733]
+              - generic "Action menu":
+                - button "Action menu" [ref=e735] [cursor=pointer]
+              - generic "3 minutes, 47 seconds" [ref=e743]: 3:47
+            - generic [ref=e744]:
+              - button "Play This Christmas" [ref=e750]:
+                - generic [ref=e751] [cursor=pointer]
+              - generic [ref=e755]:
+                - generic "This Christmas" [ref=e756]
+                - generic "Donny Hathaway" [ref=e758]
+              - generic "Action menu":
+                - button "Action menu" [ref=e760] [cursor=pointer]
+              - generic "4 minutes, 10 seconds" [ref=e768]: 4:10
+  - toolbar "Player bar" [ref=e770]:
+    - generic [ref=e772]:
+      - generic "Previous" [ref=e773]:
+        - button "Previous" [ref=e774] [cursor=pointer]
+      - generic "Play" [ref=e778]:
+        - button "Play" [ref=e779] [cursor=pointer]
+      - generic "Next" [ref=e783]:
+        - button "Next" [ref=e784] [cursor=pointer]
+    - generic [ref=e788]:
+      - generic [ref=e789]:
+        - heading "Last Christmas" [level=2] [ref=e790]
+        - generic [ref=e791]:
+          - text: ·
+          - generic "Wham! • 1.1B views • 6.2M likes" [ref=e794]:
+            - link "Wham!" [ref=e795] [cursor=pointer]:
+              - /url: channel/UCpVKXA1YEpLtD_keJogkCwg
+            - generic [ref=e796]: •
+            - generic [ref=e797]: 1.1B views
+            - generic [ref=e798]: •
+            - generic [ref=e799]: 6.2M likes
+      - generic [ref=e800]:
+        - button [ref=e802] [cursor=pointer]
+        - generic "Action menu" [ref=e810]:
+          - button "Action menu" [ref=e812] [cursor=pointer]
+    - generic [ref=e820]:
+      - generic [ref=e821]:
+        - generic "Captions • On" [ref=e822]:
+          - button "Captions • On" [ref=e823] [cursor=pointer]
+        - generic "Sleep timer off" [ref=e827]:
+          - button [ref=e828] [cursor=pointer]
+        - button "More player controls" [ref=e832]:
+          - button "More player controls" [active] [ref=e833] [cursor=pointer]
+      - generic "Close player page" [ref=e837]:
+        - button "Close player page" [ref=e838] [cursor=pointer]
+    - progressbar "Seek slider" [ref=e842] [cursor=pointer]:
+      - progressbar [aria-hidden] [ref=e845]
