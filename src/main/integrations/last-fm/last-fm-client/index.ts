@@ -60,7 +60,7 @@ export enum LastFMErrorCode {
   RateLimitExceeded = 29
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export default class LastFMClient {
   private apiKey: string;
@@ -75,7 +75,7 @@ export default class LastFMClient {
     this.sessionKey = sessionKey;
   }
 
-  private sign(body) {
+  private sign(body: Record<string, string>) {
     const bodySignature = Object.keys(body)
       .sort()
       .map((key) => `${key}${body[key]}`)
@@ -86,7 +86,7 @@ export default class LastFMClient {
       .digest("hex");
   }
 
-  private modifyClientForLastFMError(error: any) {
+  private modifyClientForLastFMError(error: unknown) {
     if (error === LastFMErrorCode.InvalidSessionKey) {
       this.sessionKey = undefined;
     }
@@ -98,7 +98,7 @@ export default class LastFMClient {
   }
 
   private getRetryDelay(response: Response, attempt: number) {
-    const retryAfter = response.headers.get("Retry-After");
+    const retryAfter = response.headers?.get?.("Retry-After");
     if (retryAfter) {
       const seconds = Number(retryAfter);
       if (Number.isFinite(seconds) && seconds >= 0) {
@@ -116,7 +116,7 @@ export default class LastFMClient {
     return base + Math.random() * Math.min(base * 0.2, 1000);
   }
 
-  private async call(method: string, params = {}, authenticated = true) {
+  private async call(method: string, params: Record<string, string | number | boolean | undefined> = {}, authenticated = true) {
     for (let attempt = 0; attempt < 5; attempt++) {
       if (this.apiKeySuspended) {
         const error = new Error("LastFM API key suspended");
@@ -125,14 +125,18 @@ export default class LastFMClient {
       }
 
       const strippedParams = Object.fromEntries(
-        Object.entries(params).filter(([_, value]) => value != null && value != undefined),
+        Object.entries(params)
+          .filter(([, value]) => value != null)
+          .map(([key, value]) => [key, String(value)] as const),
       );
-      const body = {
+      const body: Record<string, string> = {
         ...strippedParams,
         method,
         api_key: this.apiKey,
       };
-      if (authenticated) body.sk = this.sessionKey;
+      if (authenticated && this.sessionKey) {
+        body.sk = this.sessionKey;
+      }
       body.api_sig = this.sign(body);
       body.format = "json";
 
@@ -145,21 +149,44 @@ export default class LastFMClient {
         }
       });
 
-      const data = await response.json();
-      if (data.error) {
-        this.modifyClientForLastFMError(data.error);
-
-        const rateLimited = response.status === 429 || data.error == LastFMErrorCode.RateLimitExceeded;
-        const transientFailure = (response.status >= 500 && response.status <= 599) || [LastFMErrorCode.OperationFailed, LastFMErrorCode.ServiceOffline, LastFMErrorCode.ServiceTemporarilyUnvailable].includes(data.error);
-        
-        if (rateLimited || transientFailure) {
-          await sleep(this.getRetryDelay(response, attempt));
-          continue;
+      let data: Record<string, any> | null = null;
+      if (typeof response.text === "function") {
+        const rawText = await response.text();
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            data = null;
+          }
         }
+      } else if (typeof response.json === "function") {
+        data = await response.json();
+      }
 
-        const error = new Error(data.message || "LastFM returned an error");
-        error.cause = data.error;
+      const status = typeof response.status === "number" ? response.status : 200;
+      const apiError = data?.error;
+      if (apiError) {
+        this.modifyClientForLastFMError(apiError);
+      }
+
+      const rateLimited = status === 429 || apiError === LastFMErrorCode.RateLimitExceeded;
+      const transientFailure =
+        (status >= 500 && status <= 599) ||
+        [LastFMErrorCode.OperationFailed, LastFMErrorCode.ServiceOffline, LastFMErrorCode.ServiceTemporarilyUnvailable].includes(apiError);
+
+      if (rateLimited || transientFailure) {
+        await sleep(this.getRetryDelay(response, attempt));
+        continue;
+      }
+
+      if (apiError) {
+        const error = new Error(data?.message || "LastFM returned an error");
+        error.cause = apiError;
         throw error;
+      }
+
+      if (data === null || status >= 400) {
+        throw new Error(`LastFM returned invalid response (status ${status})`);
       }
 
       return data;

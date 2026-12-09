@@ -8,14 +8,16 @@ import {
   noopLogger,
   type ListenTogetherLogger,
 } from "~shared/listentogether/logger";
-import { isValidDirectEndpoint } from "~shared/listentogether/protocol";
 import {
-  createTransportConnection,
-  parseIpv4Octets,
-  type DiscoveredLanRoom,
-  type ITransport,
-  type TransportConnection,
+  isValidDirectEndpoint,
+  parseStrictIpv4Octets,
+} from "~shared/listentogether/protocol";
+import type {
+  DiscoveredLanRoom,
+  ITransport,
+  TransportConnection,
 } from "./types";
+import { createTransportConnection } from "./ws-connection";
 
 const SERVICE_TYPE = "_ytmd-listen._tcp.local";
 const DNS_SD_ENUM = "_services._dns-sd._udp.local";
@@ -78,7 +80,7 @@ export function collectFilteredLocalIpv4s(
       if (alias.internal || alias.family !== "IPv4") {
         continue;
       }
-      const octets = parseIpv4Octets(alias.address);
+      const octets = parseStrictIpv4Octets(alias.address);
       if (!octets || isBlockedLocalIpv4(octets)) {
         continue;
       }
@@ -131,8 +133,14 @@ function wrapDirectWebSocket(
   ws: WebSocket,
   id: string,
   remoteLabel: string,
+  peerAddress?: string,
 ): TransportConnection {
-  return createTransportConnection(ws, { id, mode: "direct", remoteLabel }).conn;
+  return createTransportConnection(ws, {
+    id,
+    mode: "direct",
+    remoteLabel,
+    peerAddress,
+  }).conn;
 }
 
 /**
@@ -469,7 +477,12 @@ export class DirectWsHost {
       const remoteAddr = req.socket.remoteAddress ?? "unknown";
       const remotePort = req.socket.remotePort ?? 0;
       const id = `direct-${crypto.randomUUID()}`;
-      const conn = wrapDirectWebSocket(ws, id, `${remoteAddr}:${remotePort}`);
+      const conn = wrapDirectWebSocket(
+        ws,
+        id,
+        `${remoteAddr}:${remotePort}`,
+        req.socket.remoteAddress || undefined,
+      );
       this.logger.debug?.("DirectWsHost accepted incoming connection", {
         id,
         remoteAddr,
@@ -807,6 +820,7 @@ export class DirectWsHost {
     if (this.httpServer) {
       const server = this.httpServer;
       this.httpServer = null;
+      server.closeIdleConnections?.();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
@@ -1023,7 +1037,7 @@ export class DirectWsBrowser {
 
       const ips = aByHost.get(srv.target) ?? [];
       for (const ip of ips) {
-        const octets = parseIpv4Octets(ip);
+        const octets = parseStrictIpv4Octets(ip);
         if (!octets || isBlockedLocalIpv4(octets)) {
           this.logger.debug?.("Ignored mDNS candidate with blocked IPv4", {
             lookupId: txt.lookupId,

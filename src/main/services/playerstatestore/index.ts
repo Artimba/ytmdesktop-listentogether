@@ -233,6 +233,13 @@ function transformVideoType(videoType: string) {
 
 export type PlayerStateStoreEventMap = {
   "state-changed": [PlayerState];
+  "progress-changed": [
+    {
+      videoProgress: number;
+      progressCapturedAtMs: number;
+      videoId: string | null;
+    },
+  ];
   "playlist-created": [{ title: string; id: string }];
   "playlist-deleted": [string];
   "player-signal": [PlayerSignal];
@@ -269,6 +276,10 @@ export default class PlayerStateStore extends EventEmitterService<PlayerStateSto
   private logger: ServiceLogger = log;
   private now: () => number = () => performance.now();
   private hostInjected = false;
+  private lastMainTitle: string | null = null;
+  private lastMiniplayerTitle: string | null = null;
+  private lastPersistedVideoId: string | null = null;
+  private lastPersistedPlaylistId: string | null = null;
 
   public setDependencies(deps: PlayerStateStoreDeps): this {
     this.deps = deps;
@@ -344,7 +355,20 @@ export default class PlayerStateStore extends EventEmitterService<PlayerStateSto
   public updateVideoProgress(progress: number) {
     this.videoProgress = progress;
     this.progressCapturedAtMs = this.now();
-    this.stateChanged();
+    const payload = {
+      videoProgress: this.videoProgress,
+      progressCapturedAtMs: this.progressCapturedAtMs,
+      videoId: this.videoDetails?.id ?? null,
+    };
+
+    const windowManager = this.getWindowManager();
+    if (windowManager?.hasWindow("Miniplayer")) {
+      windowManager
+        .getWindow("Miniplayer")
+        .ipcBroadcast("playerStateStore:progressChanged", payload);
+    }
+
+    this.emit("progress-changed", payload);
   }
 
   public updateVideoState(state: YTMVideoState) {
@@ -471,12 +495,17 @@ export default class PlayerStateStore extends EventEmitterService<PlayerStateSto
     this.emit("track-unavailable", videoId, reason);
   }
 
+  private getWindowManager() {
+    return (
+      this.deps?.windowManager ??
+      (this.hostInjected ? this.getDependency(AppWindowManager) : undefined)
+    );
+  }
+
   private stateChanged() {
     const state = this.getState();
 
-    const windowManager =
-      this.deps?.windowManager ??
-      (this.hostInjected ? this.getDependency(AppWindowManager) : undefined);
+    const windowManager = this.getWindowManager();
     if (windowManager) {
       if (windowManager.hasWindow("Miniplayer")) {
         windowManager
@@ -484,26 +513,31 @@ export default class PlayerStateStore extends EventEmitterService<PlayerStateSto
           .ipcBroadcast("playerStateStore:stateChanged", state);
       }
 
-      if (state.hasFullMetadata && state.videoDetails) {
-        if (windowManager.hasWindow("Main"))
-          windowManager
-            .getWindow("Main")
-            .setTitle(
-              `${state.videoDetails.title} - ${state.videoDetails.author} | YTMDesktop`,
-            );
-        if (windowManager.hasWindow("Miniplayer"))
-          windowManager
-            .getWindow("Miniplayer")
-            .setTitle(
-              `${state.videoDetails.title} - ${state.videoDetails.author} | YTMDesktop - Miniplayer`,
-            );
+      const mainTitle =
+        state.hasFullMetadata && state.videoDetails
+          ? `${state.videoDetails.title} - ${state.videoDetails.author} | YTMDesktop`
+          : "YTMDesktop";
+      const miniplayerTitle =
+        state.hasFullMetadata && state.videoDetails
+          ? `${state.videoDetails.title} - ${state.videoDetails.author} | YTMDesktop - Miniplayer`
+          : "YTMDesktop - Miniplayer";
+
+      if (windowManager.hasWindow("Main")) {
+        if (mainTitle !== this.lastMainTitle) {
+          windowManager.getWindow("Main").setTitle(mainTitle);
+          this.lastMainTitle = mainTitle;
+        }
       } else {
-        if (windowManager.hasWindow("Main"))
-          windowManager.getWindow("Main").setTitle(`YTMDesktop`);
-        if (windowManager.hasWindow("Miniplayer"))
-          windowManager
-            .getWindow("Miniplayer")
-            .setTitle("YTMDesktop - Miniplayer");
+        this.lastMainTitle = null;
+      }
+
+      if (windowManager.hasWindow("Miniplayer")) {
+        if (miniplayerTitle !== this.lastMiniplayerTitle) {
+          windowManager.getWindow("Miniplayer").setTitle(miniplayerTitle);
+          this.lastMiniplayerTitle = miniplayerTitle;
+        }
+      } else {
+        this.lastMiniplayerTitle = null;
       }
     }
 
@@ -511,12 +545,21 @@ export default class PlayerStateStore extends EventEmitterService<PlayerStateSto
       this.deps?.stateManager ??
       (this.hostInjected ? this.getDependency(StateManager) : undefined);
     if (stateManager) {
-      stateManager.updateState({
-        lastVideoId: state.videoDetails?.id ?? "",
-        lastPlaylistId: state.playlistId ?? "",
-      });
+      const nextVideoId = state.videoDetails?.id ?? "";
+      const nextPlaylistId = state.playlistId ?? "";
+      if (
+        nextVideoId !== this.lastPersistedVideoId ||
+        nextPlaylistId !== this.lastPersistedPlaylistId
+      ) {
+        stateManager.updateState({
+          lastVideoId: nextVideoId,
+          lastPlaylistId: nextPlaylistId,
+        });
+        this.lastPersistedVideoId = nextVideoId;
+        this.lastPersistedPlaylistId = nextPlaylistId;
+      }
     }
 
-    this.emit("state-changed", this.getState());
+    this.emit("state-changed", state);
   }
 }

@@ -1,12 +1,21 @@
+import { Value } from "@sinclair/typebox/value";
 import { describe, expect, it } from "vitest";
 import type { ListenTogetherLogger } from "../logger";
-import type { QueueTrack, Role, RoomSettings } from "../protocol";
+import {
+  MemberStatusSchema,
+  decodeAppMessage,
+  type QueueTrack,
+  type Role,
+  type RoomSettings,
+} from "../protocol";
 import { materializeQueue } from "../scheduler";
 import {
   AD_STUCK_TIMEOUT_MS,
   LOADING_BARRIER_TIMEOUT_MS,
+  MAX_AD_TIMEOUTS_BEFORE_DEMOTE,
   PLAYBACK_START_LEAD_MS,
   createRoomState,
+  projectAnchorPosSec,
   projectLivePosSec,
   reduceRoomEvent,
   type RoomEffect,
@@ -1025,8 +1034,8 @@ describe("room-fsm: host jump, drag reorder, history, and configurable vote skip
 
   it("enforces permissions for QUEUE_SHUFFLE, QUEUE_CLEAR, and QUEUE_CLEAR_PEER", () => {
     const sim = new MultiPeerRoomSim();
-    sim.join("peer-dj", "DJ", "dj");
-    sim.join("peer-listener", "Listener", "listener");
+    sim.join("peer-dj", "dj");
+    sim.join("peer-listener", "listener");
 
     sim.dispatch({ type: "QUEUE_ADD", actorId: "host", track: makeTrack(1, { addedBy: "host" }) });
     sim.dispatch({ type: "QUEUE_ADD", actorId: "host", track: makeTrack(2, { addedBy: "host" }) });
@@ -1051,5 +1060,154 @@ describe("room-fsm: host jump, drag reorder, history, and configurable vote skip
     // Host can clear the entire queue
     sim.dispatch({ type: "QUEUE_CLEAR", actorId: "host" });
     expect(materializeQueue(sim.state.scheduler)).toEqual([]);
+  });
+
+  it("MEMBER_LISTENING_MODE and TICK stuck-ad transitions produce schema-valid MemberStatus and decodeAppMessage payloads", () => {
+    const sim = new MultiPeerRoomSim({ nowMs: 1_000 });
+    sim.join("peer-a", "dj");
+    sim.join("peer-b", "dj");
+    sim.dispatch({
+      type: "QUEUE_ADD",
+      actorId: "host",
+      track: makeTrack(1),
+    });
+
+    // While in LOADING_BARRIER and not yet ready, peer-a enters an ad, then switches to local listeningMode
+    sim.dispatch({ type: "AD_STARTED", peerId: "peer-a", seq: 1 });
+    expect(sim.state.members["peer-a"]?.status).toBe("in-ad");
+    expect(sim.state.pausedForAd).toBe(true);
+
+    const localEffects = sim.dispatch({
+      type: "MEMBER_LISTENING_MODE",
+      peerId: "peer-a",
+      listeningMode: "local",
+    });
+    expect(sim.state.members["peer-a"]?.status).toBe("buffering");
+    expect(sim.state.pausedForAd).toBe(false);
+    expect(sim.state.waitingOnAds["peer-a"]).toBeUndefined();
+    expect(
+      Value.Check(MemberStatusSchema, sim.state.members["peer-a"]?.status),
+    ).toBe(true);
+    expect(localEffects).toContainEqual({
+      type: "CANCEL_TIMER",
+      timer: "AD_STUCK",
+      peerId: "peer-a",
+    });
+    const localMembersEffect = localEffects.find(
+      (e) => e.type === "BROADCAST_MEMBERS_UPDATED",
+    );
+    expect(localMembersEffect).toBeDefined();
+    if (localMembersEffect?.type === "BROADCAST_MEMBERS_UPDATED") {
+      const decoded = decodeAppMessage({
+        type: "MEMBERS_UPDATED",
+        epoch: localMembersEffect.epoch,
+        members: localMembersEffect.members,
+      });
+      expect(decoded).not.toBeNull();
+    }
+
+    // Complete barrier for host + peer-a + peer-b (now PLAYING)
+    sim.dispatch({ type: "TRACK_READY", peerId: "host", seq: 1 });
+    sim.dispatch({ type: "TRACK_READY", peerId: "peer-a", seq: 1 });
+    sim.dispatch({ type: "TRACK_READY", peerId: "peer-b", seq: 1 });
+    expect(sim.state.desiredPlaybackState).toBe("PLAYING");
+
+    // Switch peer-a back to room, enter ad during PLAYING, then switch to local -> "synced"
+    sim.dispatch({
+      type: "MEMBER_LISTENING_MODE",
+      peerId: "peer-a",
+      listeningMode: "room",
+    });
+    sim.dispatch({ type: "AD_STARTED", peerId: "peer-a", seq: 1 });
+    expect(sim.state.members["peer-a"]?.status).toBe("in-ad");
+    sim.dispatch({
+      type: "MEMBER_LISTENING_MODE",
+      peerId: "peer-a",
+      listeningMode: "local",
+    });
+    expect(sim.state.members["peer-a"]?.status).toBe("synced");
+    expect(
+      Value.Check(MemberStatusSchema, sim.state.members["peer-a"]?.status),
+    ).toBe(true);
+
+    // peer-b hits TICK stuck-ad timeout during PLAYING -> resets to "synced" and passes schema decode
+    sim.dispatch({ type: "AD_STARTED", peerId: "peer-b", seq: 1 });
+    expect(sim.state.members["peer-b"]?.status).toBe("in-ad");
+    const tickEffects = sim.advanceTime(AD_STUCK_TIMEOUT_MS);
+    expect(sim.state.members["peer-b"]?.status).toBe("synced");
+    expect(sim.state.pausedForAd).toBe(false);
+    expect(
+      Value.Check(MemberStatusSchema, sim.state.members["peer-b"]?.status),
+    ).toBe(true);
+    const tickMembersEffect = tickEffects.find(
+      (e) => e.type === "BROADCAST_MEMBERS_UPDATED",
+    );
+    expect(tickMembersEffect).toBeDefined();
+    if (tickMembersEffect?.type === "BROADCAST_MEMBERS_UPDATED") {
+      const decoded = decodeAppMessage({
+        type: "MEMBERS_UPDATED",
+        epoch: tickMembersEffect.epoch,
+        members: tickMembersEffect.members,
+      });
+      expect(decoded).not.toBeNull();
+    }
+
+    // Verify TICK stuck-ad timeout during LOADING_BARRIER (not ready) -> resets to "buffering"
+    sim.dispatch({
+      type: "QUEUE_ADD",
+      actorId: "host",
+      track: makeTrack(2),
+    });
+    sim.dispatch({ type: "HOST_TRANSPORT", actorId: "host", action: "skip" });
+    expect(sim.state.desiredPlaybackState).toBe("LOADING_BARRIER");
+    sim.dispatch({ type: "AD_STARTED", peerId: "peer-b", seq: sim.state.seq });
+    expect(sim.state.members["peer-b"]?.status).toBe("in-ad");
+    sim.advanceTime(AD_STUCK_TIMEOUT_MS);
+    expect(sim.state.members["peer-b"]?.status).toBe("buffering");
+    expect(
+      Value.Check(MemberStatusSchema, sim.state.members["peer-b"]?.status),
+    ).toBe(true);
+
+    // 3rd stuck-ad timeout demotes peer-b into sessionStayLivePeers
+    sim.dispatch({
+      type: "QUEUE_ADD",
+      actorId: "host",
+      track: makeTrack(3),
+    });
+    sim.dispatch({ type: "HOST_TRANSPORT", actorId: "host", action: "skip" });
+    sim.dispatch({ type: "AD_STARTED", peerId: "peer-b", seq: sim.state.seq });
+    sim.advanceTime(AD_STUCK_TIMEOUT_MS);
+    expect(sim.state.adTimeoutCounts["peer-b"]).toBe(
+      MAX_AD_TIMEOUTS_BEFORE_DEMOTE,
+    );
+    expect(sim.state.sessionStayLivePeers).toContain("peer-b");
+  });
+
+  it("projectAnchorPosSec extrapolates PLAYING anchors, respects future anchorHostTimeMs, and clamps to duration", () => {
+    const base = {
+      desiredState: "PLAYING" as const,
+      pausedForAd: false,
+      videoId: makeVideoId(1),
+      durationSec: 120,
+      anchorPosSec: 10,
+      anchorHostTimeMs: 5_000,
+    };
+
+    // Before start lead time -> no negative extrapolation
+    expect(projectAnchorPosSec(base, 4_850)).toBe(10);
+    // Exact anchorHostTimeMs
+    expect(projectAnchorPosSec(base, 5_000)).toBe(10);
+    // 15.5s elapsed -> 25.5s
+    expect(projectAnchorPosSec(base, 20_500)).toBe(25.5);
+    // Clamped to durationSec
+    expect(projectAnchorPosSec(base, 200_000)).toBe(120);
+
+    // Does not advance when pausedForAd, PAUSED_BY_USER, empty videoId, or durationSec <= 0
+    expect(projectAnchorPosSec({ ...base, pausedForAd: true }, 20_500)).toBe(10);
+    expect(
+      projectAnchorPosSec({ ...base, desiredState: "PAUSED_BY_USER" }, 20_500),
+    ).toBe(10);
+    expect(projectAnchorPosSec({ ...base, videoId: "" }, 20_500)).toBe(10);
+    expect(projectAnchorPosSec({ ...base, durationSec: 0 }, 20_500)).toBe(10);
   });
 });

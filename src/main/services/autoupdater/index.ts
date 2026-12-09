@@ -42,8 +42,7 @@ export default class AutoUpdater extends EventEmitterService<AutoUpdaterEvents> 
   }
 
   public isDisabled() {
-    // macOS can't have auto updates without a code signature
-    // linux is not supported on the update server https://github.com/ytmdesktop/ytmdesktop/issues/1247 (hanging issue resolved)
+    // Auto-updates are Windows-only (macOS requires code signing; Linux is unsupported on the update server).
     if (this.invalidUpdateFeed) return true;
     if (!app.isPackaged) return true;
     if (YTMD_DISABLE_UPDATES) return true;
@@ -84,7 +83,7 @@ export default class AutoUpdater extends EventEmitterService<AutoUpdaterEvents> 
     this.autoUpdaterEnabled = true;
     log.debug(`AutoUpdater enabled with at feed ${this.updateFeedUrl}`);
 
-    if (!!this.updateFeedUrl) {
+    if (this.updateFeedUrl) {
       autoUpdater.setFeedURL({
         url: this.updateFeedUrl
       });

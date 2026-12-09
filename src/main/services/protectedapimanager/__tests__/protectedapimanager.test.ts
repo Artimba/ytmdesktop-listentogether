@@ -22,6 +22,7 @@ import ProtectedAPIManager, {
   type ProtectedAPILogger,
   type ProtectedAPIPort,
 } from "..";
+import PlaybackArbiter from "../../listentogether/arbiter";
 
 function createLogger(): ProtectedAPILogger {
   return {
@@ -360,5 +361,107 @@ describe("ProtectedAPIManager", () => {
     expect(logger.warn).toHaveBeenCalledWith(
       "protectedapi: main port cleared (null)",
     );
+  });
+
+  it("blocks foreign senderFrame and non-YTM origins on protectedApi:bindPort", () => {
+    const { manager, logger, bindPortHandler } = setupManager();
+    manager.setAllowedBinderWebContentsId(42);
+
+    const ytmMainFrame = { url: "https://music.youtube.com/" };
+    const subFrame = { url: "https://music.youtube.com/" };
+
+    // 1. Subframe / foreign senderFrame (even with matching sender.id and YTM url) -> rejected
+    const subframePort = createMockPort();
+    bindPortHandler({
+      sender: { id: 42, mainFrame: ytmMainFrame },
+      senderFrame: subFrame,
+      ports: [subframePort],
+    });
+    expect(subframePort.start).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "protectedapi: rejected bindPort from non-main frame on sender 42",
+    );
+
+    // 2. Non-YTM origin on mainFrame -> rejected
+    for (const badOriginUrl of [
+      "https://evil.example/payload",
+      "https://accounts.google.com/ServiceLogin",
+      "http://music.youtube.com/",
+      "https://music.youtube.com.evil.com/",
+      "file:///etc/passwd",
+      "not-a-valid-url",
+    ]) {
+      const badOriginFrame = { url: badOriginUrl };
+      const badPort = createMockPort();
+      bindPortHandler({
+        sender: { id: 42, mainFrame: badOriginFrame },
+        senderFrame: badOriginFrame,
+        ports: [badPort],
+      });
+      expect(badPort.start).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        "protectedapi: rejected bindPort from unauthorized origin on sender 42",
+      );
+    }
+
+    // 3. Matching mainFrame + https://music.youtube.com origin -> accepted
+    const validMainFrame = { url: "https://music.youtube.com/watch?v=dQw4w9WgXcQ" };
+    const validPort = createMockPort();
+    bindPortHandler({
+      sender: { id: 42, mainFrame: validMainFrame },
+      senderFrame: validMainFrame,
+      ports: [validPort],
+    });
+    expect(validPort.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks invokeMessage when PlaybackArbiter denies command and prevents renderer EventEmitter 'error' crash", async () => {
+    const { manager, logger } = setupManager();
+    const remoteControl = manager.createOrGetAPI("RemoteControl");
+    const port = createMockPort();
+    remoteControl.setPort(port);
+
+    // 1. PlaybackArbiter blocks invokeMessage("playPause") & invokeMessage("execute", "playPause") without posting to port
+    const arbiter = new PlaybackArbiter({ logger: logger as any });
+    arbiter.attach(manager);
+    arbiter.setSessionState({ active: true, isHost: false });
+
+    await expect(remoteControl.invokeMessage("playPause")).rejects.toThrow(
+      /blocked/i,
+    );
+    await expect(
+      remoteControl.invokeMessage("execute", "playPause"),
+    ).rejects.toThrow(/blocked/i);
+    expect(port.postMessage).not.toHaveBeenCalled();
+
+    // Allowed local command can still invoke
+    const volPromise = remoteControl.invokeMessage("setVolume", 50);
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
+    const sentId = port.postMessage.mock.calls[0][0].id;
+    port.emitMessage({
+      op: ProtectedAPIOpCode.InvokeResponse,
+      id: sentId,
+      args: [true],
+    });
+    await expect(volPromise).resolves.toEqual([true]);
+
+    // 2. Renderer posting { op: Message, name: "error", args: [new Error("boom")] } does NOT crash main
+    for (const forbiddenEvent of ["error", "newListener", "removeListener"]) {
+      const listenerSpy = vi.fn();
+      if (forbiddenEvent !== "error") {
+        remoteControl.on(forbiddenEvent, listenerSpy);
+      }
+      expect(() =>
+        port.emitMessage({
+          op: ProtectedAPIOpCode.Message,
+          name: forbiddenEvent,
+          args: [new Error("boom")],
+        }),
+      ).not.toThrow();
+      expect(logger.warn).toHaveBeenCalledWith(
+        `protectedapi: rejected invalid message '${forbiddenEvent}' on api 'RemoteControl'`,
+      );
+      expect(listenerSpy).not.toHaveBeenCalled();
+    }
   });
 });

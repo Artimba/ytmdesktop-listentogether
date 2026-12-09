@@ -218,4 +218,277 @@ describe("ytmview setup/remote.ts", () => {
     const playlistsResult = await getPlaylistsHandler!();
     expect(playlistsResult).toEqual([[{ id: "PL-1", title: "My Mix" }]]);
   });
+
+  it("clamps volumeUp/volumeDown to [0, 100] and validates setVolume bounds", async () => {
+    const dispatchedStore: any[] = [];
+    let volume = 95;
+    const playerApi = {
+      getVolume: vi.fn(() => volume),
+      setVolume: vi.fn((v: number) => {
+        volume = v;
+      }),
+    };
+    const ytmStore = {
+      dispatch: vi.fn((a: any) => dispatchedStore.push(a)),
+      getState: vi.fn(() => ({})),
+    };
+
+    vi.doMock("../ytmhook", () => ({
+      default: {
+        ytmStateStore: { store: ytmStore },
+        ytmPlayerController: { playerApi, queue: { shuffle: vi.fn() } },
+      },
+    }));
+
+    const executeListeners: Array<(ev: any) => void> = [];
+    vi.doMock("../protectedapimanager", () => ({
+      default: {
+        createOrGetAPI: vi.fn(() => ({
+          addEventListener: vi.fn((name: string, cb: (ev: any) => void) => {
+            if (name === "execute") executeListeners.push(cb);
+          }),
+          handleMessage: vi.fn(),
+        })),
+      },
+    }));
+
+    const { default: initRemote } = await import("../setup/remote");
+    initRemote();
+
+    const exec = (...args: unknown[]) => {
+      for (const fn of executeListeners) {
+        fn({ detail: { args: [...args] } });
+      }
+    };
+
+    // volumeUp at 95 clamps to 100 (not 105)
+    exec("volumeUp");
+    expect(playerApi.setVolume).toHaveBeenLastCalledWith(100);
+    expect(dispatchedStore.at(-1)).toEqual({ type: "SET_VOLUME", payload: 100 });
+
+    // volumeUp at 100 stays 100
+    exec("volumeUp");
+    expect(playerApi.setVolume).toHaveBeenLastCalledWith(100);
+
+    // volumeDown at 5 clamps to 0 (not -5)
+    volume = 5;
+    exec("volumeDown");
+    expect(playerApi.setVolume).toHaveBeenLastCalledWith(0);
+    expect(dispatchedStore.at(-1)).toEqual({ type: "SET_VOLUME", payload: 0 });
+
+    // volumeDown at 0 stays 0
+    exec("volumeDown");
+    expect(playerApi.setVolume).toHaveBeenLastCalledWith(0);
+
+    // setVolume rejects out-of-range and NaN values
+    const callsBeforeInvalid = playerApi.setVolume.mock.calls.length;
+    exec("setVolume", -1);
+    exec("setVolume", 101);
+    exec("setVolume", "not-a-number");
+    expect(playerApi.setVolume).toHaveBeenCalledTimes(callsBeforeInvalid);
+
+    // setVolume accepts exact 0 and 100 boundaries
+    exec("setVolume", 0);
+    expect(playerApi.setVolume).toHaveBeenLastCalledWith(0);
+    exec("setVolume", 100);
+    expect(playerApi.setVolume).toHaveBeenLastCalledWith(100);
+  });
+
+  it("dispatches unified toggleLike and toggleDislike endpoints across both legacy and videoActionBar layouts", async () => {
+    const appEvents: any[] = [];
+    let currentState: any = {};
+
+    const playerApi = {
+      getPlayerResponse: vi.fn(() => ({
+        videoDetails: { videoId: "vid-1" },
+      })),
+    };
+    const ytmStore = {
+      dispatch: vi.fn(),
+      getState: vi.fn(() => currentState),
+    };
+
+    vi.doMock("../ytmhook", () => ({
+      default: {
+        ytmStateStore: { store: ytmStore },
+        ytmPlayerController: { playerApi, queue: { shuffle: vi.fn() } },
+      },
+    }));
+
+    const executeListeners: Array<(ev: any) => void> = [];
+    vi.doMock("../protectedapimanager", () => ({
+      default: {
+        createOrGetAPI: vi.fn(() => ({
+          addEventListener: vi.fn((name: string, cb: (ev: any) => void) => {
+            if (name === "execute") executeListeners.push(cb);
+          }),
+          handleMessage: vi.fn(),
+        })),
+      },
+    }));
+
+    const fakeAppEl = {
+      dispatchEvent: vi.fn((ev: any) => {
+        appEvents.push(ev);
+        return true;
+      }),
+    };
+    vi.stubGlobal("document", {
+      querySelector: vi.fn(() => fakeAppEl),
+      dispatchEvent: vi.fn(),
+    });
+    if (typeof CustomEvent === "undefined") {
+      vi.stubGlobal(
+        "CustomEvent",
+        class FakeCustomEvent extends Event {
+          public detail: any;
+          constructor(type: string, init?: { detail?: any }) {
+            super(type);
+            this.detail = init?.detail;
+          }
+        },
+      );
+    }
+
+    const { default: initRemote } = await import("../setup/remote");
+    initRemote();
+
+    const exec = (...args: unknown[]) => {
+      for (const fn of executeListeners) {
+        fn({ detail: { args: [...args] } });
+      }
+    };
+
+    // 1. Legacy actions[0].likeButtonRenderer layout
+    currentState = {
+      likeStatus: { videos: {} },
+      playerPage: {
+        playerOverlay: {
+          playerOverlayRenderer: {
+            actions: [
+              {
+                likeButtonRenderer: {
+                  likeStatus: "INDIFFERENT",
+                  serviceEndpoints: [
+                    { likeEndpoint: { status: "LIKE", target: "legacy" } },
+                    { likeEndpoint: { status: "DISLIKE", target: "legacy" } },
+                    { likeEndpoint: { status: "INDIFFERENT", target: "legacy" } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    };
+    exec("toggleLike");
+    expect(appEvents.at(-1).detail.args[1]).toEqual({
+      likeEndpoint: { status: "LIKE", target: "legacy" },
+    });
+
+    // When already LIKE (via per-video override), toggleLike untoggles to INDIFFERENT while toggleDislike sends DISLIKE
+    currentState.likeStatus.videos["vid-1"] = "LIKE";
+    exec("toggleLike");
+    expect(appEvents.at(-1).detail.args[1]).toEqual({
+      likeEndpoint: { status: "INDIFFERENT", target: "legacy" },
+    });
+    exec("toggleDislike");
+    expect(appEvents.at(-1).detail.args[1]).toEqual({
+      likeEndpoint: { status: "DISLIKE", target: "legacy" },
+    });
+
+    // 2. Modern videoActionBar segmentedLikeDislikeButtonViewModel layout
+    currentState = {
+      likeStatus: { videos: {} },
+      playerPage: {
+        playerOverlay: {
+          playerOverlayRenderer: {
+            videoActionBar: {
+              videoActionBarViewModel: {
+                buttons: [
+                  {
+                    buttonViewModel: {
+                      segmentedLikeDislikeButtonViewModel: {
+                        likeButtonViewModel: {
+                          likeButtonViewModel: {
+                            likeStatusEntity: { likeStatus: "INDIFFERENT" },
+                            toggleButtonViewModel: {
+                              toggleButtonViewModel: {
+                                defaultButtonViewModel: {
+                                  buttonViewModel: {
+                                    onTap: {
+                                      innertubeCommand: {
+                                        likeEndpoint: { status: "LIKE", target: "vab" },
+                                      },
+                                    },
+                                  },
+                                },
+                                toggledButtonViewModel: {
+                                  buttonViewModel: {
+                                    onTap: {
+                                      innertubeCommand: {
+                                        likeEndpoint: { status: "INDIFFERENT", target: "vab-unlike" },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                        dislikeButtonViewModel: {
+                          dislikeButtonViewModel: {
+                            toggleButtonViewModel: {
+                              toggleButtonViewModel: {
+                                defaultButtonViewModel: {
+                                  buttonViewModel: {
+                                    onTap: {
+                                      innertubeCommand: {
+                                        likeEndpoint: { status: "DISLIKE", target: "vab" },
+                                      },
+                                    },
+                                  },
+                                },
+                                toggledButtonViewModel: {
+                                  buttonViewModel: {
+                                    onTap: {
+                                      innertubeCommand: {
+                                        likeEndpoint: { status: "INDIFFERENT", target: "vab-undislike" },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    };
+
+    exec("toggleLike");
+    expect(appEvents.at(-1).detail.args[1]).toEqual({
+      likeEndpoint: { status: "LIKE", target: "vab" },
+    });
+
+    currentState.playerPage.playerOverlay.playerOverlayRenderer.videoActionBar
+      .videoActionBarViewModel.buttons[0].buttonViewModel
+      .segmentedLikeDislikeButtonViewModel.likeButtonViewModel
+      .likeButtonViewModel.likeStatusEntity.likeStatus = "DISLIKE";
+    exec("toggleDislike");
+    expect(appEvents.at(-1).detail.args[1]).toEqual({
+      likeEndpoint: { status: "INDIFFERENT", target: "vab-undislike" },
+    });
+    exec("toggleLike");
+    expect(appEvents.at(-1).detail.args[1]).toEqual({
+      likeEndpoint: { status: "LIKE", target: "vab" },
+    });
+  });
 });

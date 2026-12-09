@@ -7,7 +7,7 @@ import ConfigStore from "../../services/configstore";
 import log from "electron-log";
 import Integration from "../integration";
 import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
-import { PlayerSignal, PlayerState, VideoState } from "~shared/playerstatestore/types";
+import { PlayerSignal, PlayerState, VideoDetails, VideoState } from "~shared/playerstatestore/types";
 import LastFMClient from "./last-fm-client";
 
 declare const LASTFM_API_KEY: string | null | undefined;
@@ -20,16 +20,20 @@ export default class LastFM extends Integration {
 
   private lastFMDetails: StoreSchema["lastfm"] | null = null;
   private playerStateFunction: ((state: PlayerState) => void) | null = null;
+  private progressChangedFunction: ((event: { videoProgress: number; progressCapturedAtMs: number; videoId: string | null }) => void) | null = null;
   private playerSignalFunction: ((signal: PlayerSignal) => void) | null = null;
+  private authListener: (() => Promise<void>) | null = null;
 
   private lastFMClient?: LastFMClient;
 
-  private currentVideoId: string | null = null
+  private currentVideoId: string | null = null;
   private scrobbleTimeRequired = -1;
   private accumulatedPlaybackTime = -1;
   private hasScrobbled = false;
   private playbackStartTimestamp = 0;
   private lastPlaybackAccumulationTime = 0;
+  private lastKnownVideoDetails: VideoDetails | null = null;
+  private isPlaying = false;
 
   public onSetup() {}
 
@@ -58,19 +62,29 @@ export default class LastFM extends Integration {
       memoryStore.set("lastFMAuthenticationStep", 2);
     }
 
-    this.playerStateFunction = (state: PlayerState) => this.updatePlayerState(state);
+    this.playerStateFunction = (state: PlayerState) => {
+      void this.updatePlayerState(state);
+    };
+    this.progressChangedFunction = () => {
+      void this.onProgressChanged();
+    };
     this.playerSignalFunction = (signal: PlayerSignal) => this.updateFromPlayerSignal(signal);
 
     const playerStateStore = this.getService(PlayerStateStore);
     playerStateStore.on("state-changed", this.playerStateFunction);
+    playerStateStore.on("progress-changed", this.progressChangedFunction);
     playerStateStore.on("player-signal", this.playerSignalFunction);
 
-    ipcMain.on("lastfm:authenticate", async () => {
+    this.authListener = async () => {
       const authStep = memoryStore.get("lastFMAuthenticationStep");
       if (authStep === 0) {
         memoryStore.set("lastFMAuthenticationStep", 1);
 
         const token = await this.lastFMClient?.getToken();
+        if (!token) {
+          memoryStore.set("lastFMAuthenticationStep", 0);
+          return;
+        }
         memoryStore.set("lastFMToken", token);
         shell.openExternal(
           `https://www.last.fm/api/auth/` + `?api_key=${encodeURIComponent(LASTFM_API_KEY)}` + `&token=${encodeURIComponent(token)}`
@@ -78,39 +92,59 @@ export default class LastFM extends Integration {
       } else if (authStep === 1) {
         if (!this.lastFMClient) return;
 
-        const sessionKey = await this.lastFMClient.getSession(memoryStore.get("lastFMToken") as string);
+        const storedToken = memoryStore.get("lastFMToken");
+        if (typeof storedToken !== "string" || !storedToken) {
+          memoryStore.set("lastFMAuthenticationStep", 0);
+          return;
+        }
+        const sessionKey = await this.lastFMClient.getSession(storedToken);
         if (this.lastFMDetails) this.lastFMDetails.sessionKey = sessionKey;
-        this.saveSettings();
+        await this.saveSettings();
         memoryStore.set("lastFMAuthenticationStep", 2);
       }
-    });
+    };
+    ipcMain.on("lastfm:authenticate", this.authListener);
   }
 
   public onDisabled(): void {
     const playerStateStore = this.getService(PlayerStateStore);
-    if (this.playerStateFunction) playerStateStore.off("state-changed", this.playerStateFunction);
-    if (this.playerSignalFunction) playerStateStore.off("player-signal", this.playerSignalFunction);
+    if (this.playerStateFunction) {
+      playerStateStore.off("state-changed", this.playerStateFunction);
+      this.playerStateFunction = null;
+    }
+    if (this.progressChangedFunction) {
+      playerStateStore.off("progress-changed", this.progressChangedFunction);
+      this.progressChangedFunction = null;
+    }
+    if (this.playerSignalFunction) {
+      playerStateStore.off("player-signal", this.playerSignalFunction);
+      this.playerSignalFunction = null;
+    }
+    if (this.authListener) {
+      ipcMain.off?.("lastfm:authenticate", this.authListener);
+      this.authListener = null;
+    }
+
+    this.currentVideoId = null;
+    this.scrobbleTimeRequired = -1;
+    this.accumulatedPlaybackTime = -1;
+    this.hasScrobbled = false;
+    this.playbackStartTimestamp = 0;
+    this.lastPlaybackAccumulationTime = 0;
+    this.lastKnownVideoDetails = null;
+    this.isPlaying = false;
   }
 
   private async getSettings(): Promise<StoreSchema["lastfm"]> {
     const configStore = this.getService(ConfigStore);
     const decryptedValues = configStore.get("lastfm");
 
-    // Grab the session key and token from the store and decrypt them
+    // Grab the session key from the store and decrypt it
     if (decryptedValues.sessionKey) {
       try {
         decryptedValues.sessionKey = (await safeStorage.decryptStringAsync(Buffer.from(decryptedValues.sessionKey, "hex"))).result;
       } catch (e) {
         decryptedValues.sessionKey = null;
-        log.error(e);
-      }
-    }
-
-    if (decryptedValues.token) {
-      try {
-        decryptedValues.token = (await safeStorage.decryptStringAsync(Buffer.from(decryptedValues.token, "hex"))).result;
-      } catch (e) {
-        decryptedValues.token = null;
         log.error(e);
       }
     }
@@ -126,14 +160,12 @@ export default class LastFM extends Integration {
           configStore.set("lastfm.sessionKey", (await safeStorage.encryptStringAsync(this.lastFMDetails.sessionKey)).toString("hex"));
         }
       }
-    } catch {
-      // Do nothing, the values are not valid and can be ignored
+    } catch (err) {
+      log.error("lastfm: failed to save settings", err);
     }
   }
 
-  private async maybeUpdateScrobble(state: PlayerState): Promise<void> {
-    // TODO: Regression counterpart checking is removed - maybe consider it completely valid as it is not inherently the same video?
-
+  private maybeUpdateScrobble(state: PlayerState): void {
     if (!state.videoDetails) return;
     if (state.videoDetails.id === this.currentVideoId) return;
 
@@ -165,51 +197,68 @@ export default class LastFM extends Integration {
     this.playbackStartTimestamp = new Date().getTime();
   }
 
+  private async accumulateAndScrobble(videoDetails: VideoDetails): Promise<void> {
+    if (this.accumulatedPlaybackTime === -1) {
+      this.accumulatedPlaybackTime = 0;
+      try {
+        await this.lastFMClient?.updateNowPlaying({
+          artist: videoDetails.author,
+          track: videoDetails.title,
+          album: videoDetails.album ?? undefined,
+          duration: videoDetails.durationSeconds
+        });
+      } catch (err) {
+        log.error("lastfm: failed to update now playing", err);
+      }
+    }
+
+    if (!this.hasScrobbled && this.scrobbleTimeRequired >= 0) {
+      const now = new Date().getTime();
+      if (now - this.lastPlaybackAccumulationTime >= 1000) {
+        this.accumulatedPlaybackTime++;
+        this.lastPlaybackAccumulationTime = now;
+      }
+
+      if (this.accumulatedPlaybackTime >= this.scrobbleTimeRequired) {
+        this.hasScrobbled = true;
+        try {
+          await this.lastFMClient?.scrobble({
+            artist: videoDetails.author,
+            track: videoDetails.title,
+            timestamp: Math.floor(this.playbackStartTimestamp / 1000),
+            album: videoDetails.album ?? undefined,
+            duration: videoDetails.durationSeconds
+          });
+        } catch (err) {
+          log.error("lastfm: failed to scrobble", err);
+        }
+      }
+    }
+  }
+
+  private async onProgressChanged(): Promise<void> {
+    if (!this.isEnabled || !this.lastFMDetails?.sessionKey) {
+      return;
+    }
+
+    if (this.isPlaying && this.lastKnownVideoDetails) {
+      await this.accumulateAndScrobble(this.lastKnownVideoDetails);
+    }
+  }
+
   private async updatePlayerState(state: PlayerState): Promise<void> {
     if (!this.isEnabled || !this.lastFMDetails?.sessionKey) {
       return;
     }
 
+    this.lastKnownVideoDetails = state.videoDetails;
+    this.isPlaying = state.trackState === VideoState.Playing;
+
     this.maybeUpdateScrobble(state);
 
     // Media is actively playing accumulate playback time for scrobble & update now playing if needed
-    if (state.videoDetails && state.trackState === VideoState.Playing) {
-      if (this.accumulatedPlaybackTime === -1) {
-        this.accumulatedPlaybackTime = 0;
-        try {
-          await this.lastFMClient?.updateNowPlaying({
-            artist: state.videoDetails.author,
-            track: state.videoDetails.title,
-            album: state.videoDetails.album ?? undefined,
-            duration: state.videoDetails.durationSeconds
-          });
-        } catch(err) {
-          log.error("lastfm: failed to update now playing", err);
-        }
-      }
-
-      if (!this.hasScrobbled && this.scrobbleTimeRequired >= 0) {
-        const now = new Date().getTime();
-        if (now - this.lastPlaybackAccumulationTime >= 1000) {
-          this.accumulatedPlaybackTime++;
-          this.lastPlaybackAccumulationTime = now;
-        }
-
-        if (this.accumulatedPlaybackTime >= this.scrobbleTimeRequired) {
-          this.hasScrobbled = true;
-          try {
-            await this.lastFMClient?.scrobble({
-              artist: state.videoDetails.author,
-              track: state.videoDetails.title,
-              timestamp: Math.floor(this.playbackStartTimestamp / 1000),
-              album: state.videoDetails.album ?? undefined,
-              duration: state.videoDetails.durationSeconds
-            });
-          } catch(err) {
-            log.error("lastfm: failed to scrobble", err);
-          }
-        }
-      }
+    if (state.videoDetails && this.isPlaying) {
+      await this.accumulateAndScrobble(state.videoDetails);
     }
   }
 

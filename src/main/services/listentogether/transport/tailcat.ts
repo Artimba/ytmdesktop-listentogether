@@ -16,12 +16,10 @@ import {
   redactInviteUrl,
   type ListenTogetherLogger,
 } from "~shared/listentogether/logger";
+import { isAllowedSignalingUrl } from "~shared/listentogether/protocol";
 import type { DirectWebSocketFactory } from "./direct-ws";
-import {
-  createTransportConnection,
-  type ITransport,
-  type TransportConnection,
-} from "./types";
+import type { ITransport, TransportConnection } from "./types";
+import { createTransportConnection } from "./ws-connection";
 
 const TAILCAT_ADDR_RE = /\btc[A-Za-z0-9_-]{16,}\b/;
 const TAILCAT_ADDR_STRICT_RE = /^tc[A-Za-z0-9_-]{14,510}$/;
@@ -267,13 +265,21 @@ export class TailcatHostSidecar {
     const timeoutMs = options.timeoutMs ?? DEFAULT_SIDECAR_START_TIMEOUT_MS;
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (options.derpMapUrl) {
+      if (!isAllowedSignalingUrl(options.derpMapUrl, false, this.logger)) {
+        throw new Error("Invalid Tailcat DERP map URL");
+      }
       env.TAILCAT_DERPMAP_URL = options.derpMapUrl;
     }
 
     let keyArg = "--key=new";
     if (options.stateDir) {
       try {
-        fs.mkdirSync(options.stateDir, { recursive: true });
+        fs.mkdirSync(options.stateDir, { recursive: true, mode: 0o700 });
+        try {
+          fs.chmodSync(options.stateDir, 0o700);
+        } catch {
+          // ignore chmod failures on non-POSIX filesystems
+        }
         const keyFile = path.join(options.stateDir, "host.private.json");
         if (!fs.existsSync(keyFile)) {
           await new Promise<void>((resolveGen, rejectGen) => {
@@ -291,6 +297,11 @@ export class TailcatHostSidecar {
           });
         }
         if (fs.existsSync(keyFile)) {
+          try {
+            fs.chmodSync(keyFile, 0o600);
+          } catch {
+            // ignore chmod failures on non-POSIX filesystems
+          }
           keyArg = `--key=${keyFile}`;
         }
       } catch (err) {
@@ -557,6 +568,9 @@ export class TailcatWsTransport implements ITransport {
 
       const env: NodeJS.ProcessEnv = { ...process.env };
       if (this.derpMapUrl) {
+        if (!isAllowedSignalingUrl(this.derpMapUrl, false, this.logger)) {
+          throw new Error("Invalid Tailcat DERP map URL");
+        }
         env.TAILCAT_DERPMAP_URL = this.derpMapUrl;
       }
 
@@ -878,7 +892,11 @@ export async function probeTailcatRoomStatus(options: {
   binaryPath?: string;
   spawnFn?: TailcatSpawnFn;
   logger?: ListenTogetherLogger;
+  signal?: AbortSignal;
 }): Promise<ProbeTailcatRoomStatusResult> {
+  if (options.signal?.aborted) {
+    return { online: false };
+  }
   if (!TAILCAT_ADDR_STRICT_RE.test(options.tcAddress) || !isValidPort(options.remotePort)) {
     options.logger?.debug?.("probeTailcatRoomStatus skipped: invalid address or port", {
       hasTcAddress: Boolean(options.tcAddress),
@@ -892,10 +910,20 @@ export async function probeTailcatRoomStatus(options: {
     return { online: false };
   }
 
+  if (
+    options.derpMapUrl &&
+    !isAllowedSignalingUrl(options.derpMapUrl, false, options.logger)
+  ) {
+    return { online: false };
+  }
+
   let localPort: number;
   try {
     localPort = await defaultAllocateLocalPort();
   } catch {
+    return { online: false };
+  }
+  if (options.signal?.aborted) {
     return { online: false };
   }
 
@@ -924,11 +952,22 @@ export async function probeTailcatRoomStatus(options: {
     let timeoutTimer: NodeJS.Timeout | null = null;
     let activeReq: http.ClientRequest | null = null;
 
+    const onAbort = () => {
+      finish({ online: false });
+    };
+
     const finish = (result: ProbeTailcatRoomStatusResult) => {
       if (settled) return;
       settled = true;
-      if (retryTimer) clearTimeout(retryTimer);
-      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      options.signal?.removeEventListener("abort", onAbort);
       try {
         activeReq?.destroy();
       } catch {
@@ -939,6 +978,12 @@ export async function probeTailcatRoomStatus(options: {
       terminateChildImmediate(child);
       resolve(result);
     };
+
+    if (options.signal?.aborted) {
+      finish({ online: false });
+      return;
+    }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
 
     const onChildExit = (code?: number | null) => {
       options.logger?.debug?.("probeTailcatRoomStatus child exited", {
@@ -974,16 +1019,24 @@ export async function probeTailcatRoomStatus(options: {
         `http://127.0.0.1:${localPort}/lt-status`,
         { timeout: 1500 },
         (res) => {
+          if (res.statusCode !== 200) {
+            res.destroy();
+            finish({ online: false });
+            return;
+          }
           let raw = "";
+          let totalBytes = 0;
           res.setEncoding("utf8");
-          res.on("data", (chunk) => {
-            if (raw.length < 4096) raw += chunk;
-          });
-          res.on("end", () => {
-            if (res.statusCode !== 200) {
+          res.on("data", (chunk: string) => {
+            totalBytes += Buffer.byteLength(chunk, "utf8");
+            if (totalBytes > 4096) {
+              res.destroy();
               finish({ online: false });
               return;
             }
+            raw += chunk;
+          });
+          res.on("end", () => {
             try {
               const parsed = JSON.parse(raw) as {
                 ok?: boolean;

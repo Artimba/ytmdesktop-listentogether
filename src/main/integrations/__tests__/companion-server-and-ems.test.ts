@@ -1,6 +1,8 @@
 import EventEmitter from "node:events";
+import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RepeatMode, VideoState } from "~shared/playerstatestore/types";
 
@@ -9,6 +11,7 @@ const {
   mockMediaPlayerInstances,
   mockSafeStorage,
   mockFetch,
+  mockUserDataDirRef,
 } = vi.hoisted(() => {
   const { EventEmitter: EE } = require("node:events");
   const mdnsInst = Object.assign(new EE(), {
@@ -28,11 +31,15 @@ const {
     mockFetch: vi.fn(async () => ({
       arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
     })),
+    mockUserDataDirRef: { dir: "" },
   };
 });
 
 vi.mock("electron", () => ({
-  app: { isPackaged: false, getPath: vi.fn(() => os.tmpdir()) },
+  app: {
+    isPackaged: false,
+    getPath: vi.fn(() => mockUserDataDirRef.dir || os.tmpdir()),
+  },
   BrowserWindow: class MockBrowserWindow {},
   safeStorage: mockSafeStorage,
   ipcMain: {
@@ -115,7 +122,7 @@ vi.mock("xosms", () => ({
   },
 }));
 
-import CompanionServer from "../companion-server";
+import CompanionServer, { IpcOpcode } from "../companion-server";
 import EnhancedMediaService from "../enhanced-media-service";
 import ConfigStore from "../../services/configstore";
 import MemoryStore from "../../services/memorystore";
@@ -137,10 +144,12 @@ describe("CompanionServer & EnhancedMediaService", () => {
     vi.useRealTimers();
   });
 
-  it("CompanionServer starts Fastify, IPC pipe, and mDNS, responds to queries, and cleans up on disable", async () => {
-    const tmpXdg = os.tmpdir();
+  it("CompanionServer starts Fastify, IPC pipe with strict POSIX permissions & AUTH, and mDNS, and cleans up on disable", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ytmd-cs-"));
+    mockUserDataDirRef.dir = path.join(tmpRoot, "userData");
     const origXdg = process.env.XDG_RUNTIME_DIR;
-    process.env.XDG_RUNTIME_DIR = tmpXdg;
+    process.env.XDG_RUNTIME_DIR = path.join(tmpRoot, "xdg");
+    fs.mkdirSync(process.env.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 });
 
     const memListeners: Array<(n: any, o: any) => void> = [];
     const memoryStore = {
@@ -181,6 +190,20 @@ describe("CompanionServer & EnhancedMediaService", () => {
       },
     } as unknown as ServiceHost);
 
+    const writeFrame = (op: IpcOpcode, payload?: string): Buffer => {
+      if (payload === undefined) {
+        const buf = Buffer.alloc(4);
+        buf.writeInt32LE(op, 0);
+        return buf;
+      }
+      const pBuf = Buffer.from(payload, "utf8");
+      const buf = Buffer.alloc(8 + pBuf.length);
+      buf.writeInt32LE(op, 0);
+      buf.writeInt32LE(pBuf.length, 4);
+      pBuf.copy(buf, 8);
+      return buf;
+    };
+
     try {
       cs[IntegrationManager.SETUP]();
       await cs[IntegrationManager.ENABLE]();
@@ -195,30 +218,94 @@ describe("CompanionServer & EnhancedMediaService", () => {
       expect(metaRes.json()).toEqual({ apiVersions: ["v1"] });
       expect(port).toBeGreaterThan(0);
 
-      // Wait for IPC server to bind, then connect, select v1, send PING, receive PONG + state-update
+      // Missing Authorization header on protected HTTP endpoints returns 401
+      for (const req of [
+        { method: "GET" as const, url: "/api/v1/state" },
+        { method: "GET" as const, url: "/api/v1/playlists" },
+        {
+          method: "POST" as const,
+          url: "/api/v1/command",
+          payload: { command: "playPause" },
+        },
+      ]) {
+        const res = await (cs as any).fastifyServer.inject(req);
+        expect(res.statusCode).toBe(401);
+      }
+
+      // Wait for IPC server to bind
       const pipePath = (cs as any).getIpcPath();
       await vi.waitFor(() => {
         expect((cs as any).ipcServer?.listening).toBe(true);
       });
+
+      const ipcToken = (cs as any).getIpcAuthToken() as string | null;
+      expect(ipcToken).toBeTruthy();
+
+      // Verify 0o700 dir and 0o600 socket/token permissions on POSIX
+      if (process.platform !== "win32") {
+        const ipcDir = (cs as any).getIpcDir();
+        const tokenPath = path.join(mockUserDataDirRef.dir, "companion-ipc.token");
+        expect(fs.statSync(ipcDir).mode & 0o777).toBe(0o700);
+        expect(fs.statSync(pipePath).mode & 0o777).toBe(0o600);
+        expect(fs.statSync(tokenPath).mode & 0o777).toBe(0o600);
+        expect(fs.readFileSync(tokenPath, "utf8")).toBe(ipcToken);
+      }
+
+      // Exploit attempt 1: unauthenticated SELECT_VERSION must be rejected and disconnected
+      await new Promise<void>((resolve, reject) => {
+        const unauthClient = net.connect(pipePath, () => {
+          unauthClient.write(writeFrame(IpcOpcode.SELECT_VERSION, "v1"));
+        });
+        let receivedData = false;
+        unauthClient.on("data", () => {
+          receivedData = true;
+        });
+        unauthClient.on("close", () => {
+          expect(receivedData).toBe(false);
+          resolve();
+        });
+        unauthClient.on("error", reject);
+      });
+
+      // Exploit attempt 2: unauthenticated PING must be rejected and disconnected
+      await new Promise<void>((resolve, reject) => {
+        const unauthPingClient = net.connect(pipePath, () => {
+          unauthPingClient.write(writeFrame(IpcOpcode.PING));
+        });
+        let receivedData = false;
+        unauthPingClient.on("data", () => {
+          receivedData = true;
+        });
+        unauthPingClient.on("close", () => {
+          expect(receivedData).toBe(false);
+          resolve();
+        });
+        unauthPingClient.on("error", reject);
+      });
+
+      // Exploit attempt 3: wrong AUTH token must be rejected and disconnected
+      await new Promise<void>((resolve, reject) => {
+        const badAuthClient = net.connect(pipePath, () => {
+          badAuthClient.write(writeFrame(IpcOpcode.AUTH, "0".repeat(64)));
+        });
+        badAuthClient.on("close", () => resolve());
+        badAuthClient.on("error", reject);
+      });
+
+      // Legitimate IPC client: AUTH with getIpcAuthToken() -> SELECT_VERSION -> state-update -> PING -> PONG
       await new Promise<void>((resolve, reject) => {
         const client = net.connect(pipePath, () => {
-          const ver = Buffer.from("v1");
-          const sel = Buffer.alloc(8 + ver.length);
-          sel.writeInt32LE(1, 0); // SELECT_VERSION
-          sel.writeInt32LE(ver.length, 4);
-          ver.copy(sel, 8);
-          client.write(sel);
+          client.write(writeFrame(IpcOpcode.AUTH, ipcToken!));
+          client.write(writeFrame(IpcOpcode.SELECT_VERSION, "v1"));
         });
         const pongBytes = Buffer.alloc(4);
-        pongBytes.writeInt32LE(4, 0);
+        pongBytes.writeInt32LE(IpcOpcode.PONG, 0);
         let gotEvent = false;
         client.on("data", (buf) => {
           if (!Buffer.isBuffer(buf)) return;
           if (!gotEvent && buf.includes(Buffer.from("state-update"))) {
             gotEvent = true;
-            const ping = Buffer.alloc(4);
-            ping.writeInt32LE(3, 0); // PING
-            client.write(ping);
+            client.write(writeFrame(IpcOpcode.PING));
             return;
           }
           if (gotEvent && buf.includes(pongBytes)) {
@@ -252,11 +339,13 @@ describe("CompanionServer & EnhancedMediaService", () => {
       await cs[IntegrationManager.DISABLE]();
       expect(mockMdnsInstance.destroy).toHaveBeenCalled();
     } finally {
+      mockUserDataDirRef.dir = "";
       if (origXdg === undefined) {
         delete process.env.XDG_RUNTIME_DIR;
       } else {
         process.env.XDG_RUNTIME_DIR = origXdg;
       }
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 

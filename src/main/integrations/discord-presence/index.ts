@@ -61,17 +61,20 @@ export default class DiscordPresence extends Integration {
   private pauseTimeout: NodeJS.Timeout | string | number | undefined = undefined;
   private connectionRetryTimeout: NodeJS.Timeout | string | number | undefined = undefined;
   private stateCallback: ((event: PlayerState) => void) | null = null;
+  private progressCallback: ((event: { videoProgress: number; progressCapturedAtMs: number; videoId: string | null }) => void) | null = null;
 
   private videoState: VideoState = VideoState.Unknown;
   private videoDetails: VideoDetails | null = null;
   private progress: number = 0;
+  private hasFullMetadata = false;
 
   private connectionRetries: number = 0;
 
   private updateActivity() {
     if (this.activityDebounceTimeout) return;
     this.activityDebounceTimeout = setTimeout(() => {
-      if (!this.videoDetails) {
+      this.activityDebounceTimeout = undefined;
+      if (!this.ready || !this.videoDetails) {
         this.discordClient?.clearActivity();
         return;
       }
@@ -103,7 +106,6 @@ export default class DiscordPresence extends Integration {
           }
         ]
       });
-      this.activityDebounceTimeout = undefined;
     }, 1000);
   }
 
@@ -112,6 +114,10 @@ export default class DiscordPresence extends Integration {
 
     const { videoDetails, videoProgress, trackState, hasFullMetadata } = state;
     if (!videoDetails) {
+      this.videoDetails = null;
+      this.videoState = VideoState.Unknown;
+      this.progress = 0;
+      this.hasFullMetadata = false;
       this.discordClient?.clearActivity();
       return;
     }
@@ -121,6 +127,7 @@ export default class DiscordPresence extends Integration {
     this.videoState = trackState;
     this.videoDetails = videoDetails;
     this.progress = Math.floor(videoProgress);
+    this.hasFullMetadata = hasFullMetadata;
     if (
       hasFullMetadata &&
       (oldState !== this.videoState || oldId !== this.videoDetails.id || Math.abs(this.progress - oldProgress) > 1 || oldProgress > this.progress)
@@ -132,10 +139,20 @@ export default class DiscordPresence extends Integration {
     this.pauseTimeout = undefined;
     if (state.trackState == VideoState.Playing) return;
     this.pauseTimeout = setTimeout(() => {
-      if (!this.discordClient && !this.ready) return;
-      this.discordClient?.clearActivity();
       this.pauseTimeout = undefined;
+      if (!this.discordClient || !this.ready) return;
+      this.discordClient.clearActivity();
     }, 30 * 1000);
+  }
+
+  private playerProgressChanged({ videoProgress, videoId }: { videoProgress: number; progressCapturedAtMs: number; videoId: string | null }) {
+    if (!this.ready || !this.videoDetails || !this.hasFullMetadata) return;
+    if (videoId !== null && videoId !== this.videoDetails.id) return;
+    const oldProgress = this.progress;
+    this.progress = Math.floor(videoProgress);
+    if (Math.abs(this.progress - oldProgress) > 1 || oldProgress > this.progress) {
+      this.updateActivity();
+    }
   }
 
   private retryDiscordConnection() {
@@ -177,9 +194,13 @@ export default class DiscordPresence extends Integration {
     this.stateCallback = event => {
       this.playerStateChanged(event);
     };
+    this.progressCallback = event => {
+      this.playerProgressChanged(event);
+    };
 
     const playerStateStore = this.getService(PlayerStateStore);
     playerStateStore.on("state-changed", this.stateCallback);
+    playerStateStore.on("progress-changed", this.progressCallback);
   }
 
   public onDisabled(): void {
@@ -192,10 +213,20 @@ export default class DiscordPresence extends Integration {
     clearTimeout(this.connectionRetryTimeout);
     this.activityDebounceTimeout = this.pauseTimeout = this.connectionRetryTimeout = undefined;
 
+    const playerStateStore = this.getService(PlayerStateStore);
     if (this.stateCallback) {
-      const playerStateStore = this.getService(PlayerStateStore);
       playerStateStore.off("state-changed", this.stateCallback);
+      this.stateCallback = null;
     }
+    if (this.progressCallback) {
+      playerStateStore.off("progress-changed", this.progressCallback);
+      this.progressCallback = null;
+    }
+
+    this.videoDetails = null;
+    this.videoState = VideoState.Unknown;
+    this.progress = 0;
+    this.hasFullMetadata = false;
 
     if (!this.discordClient) return;
     this.ready = false;

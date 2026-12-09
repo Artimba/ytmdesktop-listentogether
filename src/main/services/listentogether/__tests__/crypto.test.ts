@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ListenTogetherLogger } from "~shared/listentogether/logger";
 import {
+  buildClientIdentitySignaturePayload,
   createGuestHandshake,
   createHostHandshake,
   createLinkSession,
@@ -13,7 +14,9 @@ import {
   getScryptQueueStats,
   HandshakeError,
   HostAuthGuard,
+  MAX_SCRYPT_WAIT_QUEUE,
   REKEY_COUNTER_LIMIT,
+  signEd25519,
   signInviteEnvelope,
   verifyEd25519,
   verifyInviteEnvelope,
@@ -388,10 +391,10 @@ describe("crypto", () => {
 
     try {
       hostHs.verifyClientAuth(clientAuth);
-      expect.unreachable("Expected HandshakeError AUTH_FAILED");
+      expect.unreachable("Expected HandshakeError INVALID_SIGNATURE");
     } catch (err) {
       expect(err).toBeInstanceOf(HandshakeError);
-      expect((err as HandshakeError).code).toBe("AUTH_FAILED");
+      expect((err as HandshakeError).code).toBe("INVALID_SIGNATURE");
     }
 
     // Case 2: Attacker replaces hostEphPubB64 in HOST_HELLO (breaks Ed25519 signature)
@@ -513,10 +516,10 @@ describe("crypto", () => {
     });
     try {
       hostHs5.verifyClientAuth(ca5);
-      expect.unreachable("Expected HandshakeError AUTH_FAILED");
+      expect.unreachable("Expected HandshakeError INVALID_SIGNATURE");
     } catch (err) {
       expect(err).toBeInstanceOf(HandshakeError);
-      expect((err as HandshakeError).code).toBe("AUTH_FAILED");
+      expect((err as HandshakeError).code).toBe("INVALID_SIGNATURE");
     }
 
     // Case 6: Low-order all-zero X25519 key is rejected with HandshakeError MALFORMED
@@ -1048,5 +1051,267 @@ describe("crypto", () => {
     for (const secret of forbiddenValues) {
       expect(dumpedLogs).not.toContain(secret);
     }
+  });
+
+  it("blocks friend impersonation, ban evasion/identity spoofing, peerRateKey rotation, scrypt queue flood, and recovers from passcode cooldown", async () => {
+    const hostKeys = generateEd25519Keypair();
+    const friendKeys = generateEd25519Keypair();
+    const attackerKeys = generateEd25519Keypair();
+    const bannedKeys = generateEd25519Keypair();
+    const roomSalt = crypto.randomBytes(16);
+    const inviteToken = crypto.randomBytes(16);
+    const passcodeAuthKey = crypto.randomBytes(32);
+
+    // 1. Friend impersonation exploit:
+    // Attacker knows trusted friend's publicKeyB64 + host's hostIdentityPubB64,
+    // generates own ephemeral X25519 key + tries to authenticate in "friend" mode
+    // without friend's Ed25519 privateKey -> MUST fail with INVALID_SIGNATURE.
+    const hostFriendHs = createHostHandshake({
+      roomId: "room-friend-exploit",
+      lookupId: "lookup-friend-exploit",
+      epoch: 1,
+      roomSalt,
+      hostKeypair: hostKeys,
+      isTrustedFriend: (pub) => pub === friendKeys.publicKeyB64,
+    });
+    const attackerFriendGuest = createGuestHandshake({
+      guestKeypair: {
+        publicKeyB64: friendKeys.publicKeyB64,
+        privateKey: attackerKeys.privateKey,
+      },
+      expectedRoomId: "room-friend-exploit",
+      expectedHostPubKeyB64: hostKeys.publicKeyB64,
+      authMode: "friend",
+    });
+    const hhFriend = hostFriendHs.receiveClientHello(
+      attackerFriendGuest.createClientHello(),
+    );
+    const forgedFriendAuth = attackerFriendGuest.receiveHostHello(hhFriend);
+    expect(() => hostFriendHs.verifyClientAuth(forgedFriendAuth)).toThrowError(
+      new HandshakeError("INVALID_SIGNATURE", "Invalid client identity signature"),
+    );
+
+    // Also verify attacker using own valid Ed25519 keypair in "friend" mode fails AUTH_FAILED
+    const hostFriendHs2 = createHostHandshake({
+      roomId: "room-friend-exploit",
+      lookupId: "lookup-friend-exploit",
+      epoch: 1,
+      roomSalt,
+      hostKeypair: hostKeys,
+      isTrustedFriend: (pub) => pub === friendKeys.publicKeyB64,
+    });
+    const untrustedFriendGuest = createGuestHandshake({
+      guestKeypair: attackerKeys,
+      expectedRoomId: "room-friend-exploit",
+      expectedHostPubKeyB64: hostKeys.publicKeyB64,
+      authMode: "friend",
+    });
+    const hhFriend2 = hostFriendHs2.receiveClientHello(
+      untrustedFriendGuest.createClientHello(),
+    );
+    expect(() =>
+      hostFriendHs2.verifyClientAuth(untrustedFriendGuest.receiveHostHello(hhFriend2)),
+    ).toThrowError(new HandshakeError("AUTH_FAILED", "Not in host friends list"));
+
+    // 2. Ban evasion / identity spoofing exploit:
+    let now = 1_000_000;
+    const guard = new HostAuthGuard({ nowMs: () => now });
+    guard.banPeer(bannedKeys.publicKeyB64);
+
+    // 2a. Banned peer knows inviteToken and signs with own banned key -> BANNED
+    const hostBanHs1 = createHostHandshake({
+      roomId: "room-ban-exploit",
+      lookupId: "lookup-ban-exploit",
+      epoch: 1,
+      roomSalt,
+      hostKeypair: hostKeys,
+      roomInviteToken: inviteToken,
+      roomTokenEpoch: 1,
+      authGuard: guard,
+      peerRateKey: "ban-peer-1",
+    });
+    const bannedGuest1 = createGuestHandshake({
+      guestKeypair: bannedKeys,
+      expectedRoomId: "room-ban-exploit",
+      expectedHostPubKeyB64: hostKeys.publicKeyB64,
+      authMode: "token",
+      authSecret: inviteToken,
+      tokenEpoch: 1,
+    });
+    const hhBan1 = hostBanHs1.receiveClientHello(bannedGuest1.createClientHello());
+    expect(() =>
+      hostBanHs1.verifyClientAuth(bannedGuest1.receiveHostHello(hhBan1)),
+    ).toThrowError(new HandshakeError("BANNED", "Peer identity is banned from room"));
+
+    // 2b. Banned peer tries to spoof a fresh/victim publicKeyB64 with attacker's signature or forged signature -> INVALID_SIGNATURE
+    const victimKeys = generateEd25519Keypair();
+    const hostBanHs2 = createHostHandshake({
+      roomId: "room-ban-exploit",
+      lookupId: "lookup-ban-exploit",
+      epoch: 1,
+      roomSalt,
+      hostKeypair: hostKeys,
+      roomInviteToken: inviteToken,
+      roomTokenEpoch: 1,
+      authGuard: guard,
+      peerRateKey: "ban-peer-2",
+    });
+    const spoofedGuest = createGuestHandshake({
+      guestKeypair: {
+        publicKeyB64: victimKeys.publicKeyB64,
+        privateKey: bannedKeys.privateKey,
+      },
+      expectedRoomId: "room-ban-exploit",
+      expectedHostPubKeyB64: hostKeys.publicKeyB64,
+      authMode: "token",
+      authSecret: inviteToken,
+      tokenEpoch: 1,
+    });
+    const hhBan2 = hostBanHs2.receiveClientHello(spoofedGuest.createClientHello());
+    const spoofedClientAuth = spoofedGuest.receiveHostHello(hhBan2);
+    expect(() => hostBanHs2.verifyClientAuth(spoofedClientAuth)).toThrowError(
+      new HandshakeError("INVALID_SIGNATURE", "Invalid client identity signature"),
+    );
+
+    // 2c. Banned peer tries random forged signature bytes with victim's key -> INVALID_SIGNATURE
+    const hostBanHs3 = createHostHandshake({
+      roomId: "room-ban-exploit",
+      lookupId: "lookup-ban-exploit",
+      epoch: 1,
+      roomSalt,
+      hostKeypair: hostKeys,
+      passcodeAuthKey,
+      authGuard: guard,
+      peerRateKey: "ban-peer-3",
+    });
+    const forgedSigGuest = createGuestHandshake({
+      guestKeypair: victimKeys,
+      expectedRoomId: "room-ban-exploit",
+      expectedHostPubKeyB64: hostKeys.publicKeyB64,
+      authMode: "passcode",
+      authSecret: passcodeAuthKey,
+    });
+    const hhBan3 = hostBanHs3.receiveClientHello(forgedSigGuest.createClientHello());
+    const realAuth3 = forgedSigGuest.receiveHostHello(hhBan3);
+    const tamperedSig = signEd25519(
+      buildClientIdentitySignaturePayload(Buffer.alloc(32, 7)),
+      bannedKeys.privateKey,
+    ).toString("base64url");
+    expect(() =>
+      hostBanHs3.verifyClientAuth({
+        ...realAuth3,
+        clientIdentitySigB64: tamperedSig,
+      }),
+    ).toThrowError(
+      new HandshakeError("INVALID_SIGNATURE", "Invalid client identity signature"),
+    );
+
+    // 3. Rate-limit evasion via clientIdentityPubB64 rotation from same peerRateKey -> blocked by peerRateKey
+    const wrongPasscodeKey = crypto.randomBytes(32);
+    for (let i = 0; i < 5; i++) {
+      const rotatingKeys = generateEd25519Keypair();
+      const hostHs = createHostHandshake({
+        roomId: "room-rate-exploit",
+        lookupId: "lookup-rate-exploit",
+        epoch: 1,
+        roomSalt,
+        hostKeypair: hostKeys,
+        passcodeAuthKey,
+        authGuard: guard,
+        peerRateKey: "same-socket-ip",
+      });
+      const guestHs = createGuestHandshake({
+        guestKeypair: rotatingKeys,
+        authMode: "passcode",
+        authSecret: wrongPasscodeKey,
+      });
+      const hh = hostHs.receiveClientHello(guestHs.createClientHello());
+      expect(() =>
+        hostHs.verifyClientAuth(guestHs.receiveHostHello(hh)),
+      ).toThrowError(HandshakeError);
+    }
+
+    // 6th attempt rotates to a fresh Ed25519 keypair AND uses the valid secret -> still RATE_LIMITED
+    const freshKeypair = generateEd25519Keypair();
+    const blockedHostHs = createHostHandshake({
+      roomId: "room-rate-exploit",
+      lookupId: "lookup-rate-exploit",
+      epoch: 1,
+      roomSalt,
+      hostKeypair: hostKeys,
+      passcodeAuthKey,
+      authGuard: guard,
+      peerRateKey: "same-socket-ip",
+    });
+    const blockedGuestHs = createGuestHandshake({
+      guestKeypair: freshKeypair,
+      authMode: "passcode",
+      authSecret: passcodeAuthKey,
+    });
+    const hhBlocked = blockedHostHs.receiveClientHello(
+      blockedGuestHs.createClientHello(),
+    );
+    expect(() =>
+      blockedHostHs.verifyClientAuth(blockedGuestHs.receiveHostHello(hhBlocked)),
+    ).toThrowError(
+      new HandshakeError("RATE_LIMITED", "Peer temporarily rate limited"),
+    );
+
+    // 4. Passcode lockout automatic cooldown recovery (5 minutes) without manual reset
+    for (let i = 0; i < 15; i++) {
+      guard.recordFailure(`flood-ip-${i}`, "passcode");
+    }
+    expect(guard.isPasscodePaused()).toBe(true);
+    // Advance clock just before 5 minute cooldown -> still paused
+    now += 5 * 60_000 - 1;
+    expect(guard.isPasscodePaused()).toBe(true);
+    // Advance 1 ms past cooldown -> recovers automatically
+    now += 1;
+    expect(guard.isPasscodePaused()).toBe(false);
+    expect(guard.getPasscodeFailureCount()).toBe(0);
+
+    // 5. Scrypt wait queue DoS bound (> MAX_SCRYPT_WAIT_QUEUE rejects immediately)
+    const stalledCbs: Array<(err: Error | null, derivedKey: Buffer) => void> =
+      [];
+    const stalledScrypt: ScryptFn = (_pw, _salt, keylen, _opts, cb) => {
+      stalledCbs.push((err, buf) => cb(err, buf.subarray(0, keylen)));
+    };
+    const queuedPromises: Array<Promise<unknown>> = [];
+    // Fill 2 active slots + MAX_SCRYPT_WAIT_QUEUE (16) wait slots = 18
+    for (let i = 0; i < 2 + MAX_SCRYPT_WAIT_QUEUE; i++) {
+      queuedPromises.push(
+        derivePasscodeLookup("AAAA-BBBB", {
+          scryptFn: stalledScrypt,
+          timeoutMs: 10_000,
+        }),
+      );
+    }
+    await Promise.resolve();
+    expect(getScryptQueueStats()).toEqual({
+      activeCount: 2,
+      queuedCount: MAX_SCRYPT_WAIT_QUEUE,
+    });
+
+    // 19th request must reject immediately without growing queue or OOM
+    await expect(
+      derivePasscodeLookup("AAAA-BBBB", {
+        scryptFn: stalledScrypt,
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toThrow(/wait queue is full/i);
+    expect(getScryptQueueStats()).toEqual({
+      activeCount: 2,
+      queuedCount: MAX_SCRYPT_WAIT_QUEUE,
+    });
+
+    // Drain all 18 jobs cleanly
+    for (let i = 0; i < 2 + MAX_SCRYPT_WAIT_QUEUE; i++) {
+      await vi.waitFor(() => {
+        expect(stalledCbs.length).toBeGreaterThan(0);
+      });
+      stalledCbs.shift()!(null, Buffer.alloc(48, 1));
+    }
+    await Promise.all(queuedPromises);
+    expect(getScryptQueueStats()).toEqual({ activeCount: 0, queuedCount: 0 });
   });
 });

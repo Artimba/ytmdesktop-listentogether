@@ -1,4 +1,3 @@
-import EventEmitter from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -188,5 +187,66 @@ describe("FlagManager & LastFMClient edge cases", () => {
     });
     await expect(client.getToken()).rejects.toThrow("suspended");
     await expect(client.getToken()).rejects.toThrow("LastFM API key suspended");
+  });
+
+  it("LastFMClient retries non-JSON 502 HTML responses and fails fast on non-JSON 400", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls++;
+      if (calls <= 2) {
+        return {
+          status: 502,
+          headers: new Headers(),
+          text: async () => "<html><body>502 Bad Gateway</body></html>",
+        };
+      }
+      return {
+        status: 200,
+        headers: new Headers(),
+        text: async () => JSON.stringify({ token: "recovered-tok" }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new LastFMClient("k", "s", "sess-1");
+    const tokenPromise = client.getToken();
+    await vi.runAllTimersAsync();
+    await expect(tokenPromise).resolves.toBe("recovered-tok");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // 5 consecutive 502 HTML responses exhausts retries
+    const always502 = vi.fn(async () => ({
+      status: 502,
+      headers: new Headers({ "Retry-After": "0" }),
+      text: async () => "<html>502 Bad Gateway</html>",
+    }));
+    vi.stubGlobal("fetch", always502);
+    const exhaustedPromise = client.updateNowPlaying({
+      artist: "A",
+      track: "T",
+    });
+    const exhaustedExpectation = expect(exhaustedPromise).rejects.toThrow(
+      "LastFM request failed after 5 retries",
+    );
+    await vi.runAllTimersAsync();
+    await exhaustedExpectation;
+    expect(always502).toHaveBeenCalledTimes(5);
+
+    vi.useRealTimers();
+
+    // 400 with non-JSON body fails immediately without retrying
+    const bad400 = vi.fn(async () => ({
+      status: 400,
+      headers: new Headers(),
+      text: async () => "Bad Request",
+    }));
+    vi.stubGlobal("fetch", bad400);
+    await expect(client.getToken()).rejects.toThrow(
+      "LastFM returned invalid response (status 400)",
+    );
+    expect(bad400).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
   });
 });

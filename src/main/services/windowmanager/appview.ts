@@ -11,9 +11,9 @@ import log from "electron-log";
 import EventEmitter from "node:events";
 
 export type AppViewEventMap = {
-  // AppView related events
   recreated: [];
   ready: [];
+  closed: [];
 
   // WebContents proxied events
   "webcontents-enter-html-full-screen": [];
@@ -299,9 +299,6 @@ export class AppView extends EventEmitter<AppViewEventMap> {
     return this.electronView;
   }
 
-  /**
-   * Creates the backing electron view
-   */
   public create() {
     assert(this.destroyed === false, new Error("This AppView is destroyed"));
 
@@ -320,22 +317,29 @@ export class AppView extends EventEmitter<AppViewEventMap> {
    * @remarks Returns immediately if the view is already ready
    */
   public async ready(): Promise<void> {
-    if (!this.viewReady)
-      await new Promise<void>((resolve) => {
-        const interval = setInterval(() => {
-          if (this.viewReady) {
-            clearInterval(interval);
-            resolve();
-          }
-        }, 250);
-      });
+    if (this.viewReady) return;
+    if (this.destroyed) {
+      throw new Error(`AppView '${this.name}' was destroyed before becoming ready`);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        this.off("ready", onReady);
+        this.off("closed", onClosed);
+      };
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onClosed = () => {
+        cleanup();
+        reject(new Error(`AppView '${this.name}' closed before becoming ready`));
+      };
+      this.on("ready", onReady);
+      this.on("closed", onClosed);
+    });
   }
 
-  /**
-   * Hides this view
-   *
-   * @param waitForWebContents Whether to wait for the web contents to signal it's ready to be hidden
-   */
   public async hide(waitForWebContents?: boolean) {
     if (waitForWebContents) {
       await new Promise<void>((resolve) => {
@@ -350,11 +354,6 @@ export class AppView extends EventEmitter<AppViewEventMap> {
     this.electronView?.setVisible(false);
   }
 
-  /**
-   * Shows this view
-   *
-   * @param notifyWebContents Whether to notify the web contents of the view being shown
-   */
   public show(notifyWebContents?: boolean) {
     if (notifyWebContents) this.electronView?.webContents.send("appView:show");
 
@@ -362,21 +361,16 @@ export class AppView extends EventEmitter<AppViewEventMap> {
     this.electronView?.setVisible(true);
   }
 
-  /**
-   * Gets the parent AppWindow
-   */
   public getParentWindow() {
     return this.parentWindow;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- This is OK to have as any
   public ipcOn(
     channel: string,
     listener: (event: IpcMainEvent, ...args: any[]) => void,
   ) {
     this.ipcEventProxy.on(channel, listener);
   }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- This is OK to have as any
   public ipcOff(
     channel: string,
     listener: (event: IpcMainEvent, ...args: any[]) => void,
@@ -433,6 +427,7 @@ export class AppView extends EventEmitter<AppViewEventMap> {
       } else {
         this.destroyed = true;
         if (this.parentWindow) this._detachFromWindow(this.parentWindow);
+        this.emit("closed");
       }
     });
     this.electronView?.webContents.on("dom-ready", () => {

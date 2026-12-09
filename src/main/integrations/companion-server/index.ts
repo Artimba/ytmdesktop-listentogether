@@ -9,7 +9,7 @@ import cors from "@fastify/cors";
 import log from "electron-log";
 import { isDefinedAPIError } from "./api-shared/errors";
 import Integration from "../integration";
-import { safeStorage } from "electron";
+import { app, safeStorage } from "electron";
 import { MemoryStoreSchema } from "~shared/store/schema";
 import MemoryStore from "../../services/memorystore";
 import ConfigStore from "../../services/configstore";
@@ -18,22 +18,26 @@ import Service from "../../services/service";
 import net from "node:net";
 import mDNS from "multicast-dns";
 import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
 import CompanionServerIpcClient from "./ipc-client";
 import { PlayerState } from "~shared/playerstatestore/types";
 import PlayerStateStore from "../../services/playerstatestore";
 import fs from "node:fs";
 
 const API_VERSIONS = ["v1"];
+const MAX_IPC_RX_BUFFER = 64 * 1024;
 const TRANSFORM_PLAYER_STATE_FOR_VERSION: { [version: string]: (state: PlayerState) => unknown } = {
   v1: transformPlayerStatev1
 };
 
-enum IpcOpcode {
+export enum IpcOpcode {
   HELLO = 0,
   SELECT_VERSION = 1,
   EVENT = 2,
   PING = 3,
-  PONG = 4
+  PONG = 4,
+  AUTH = 5
 }
 
 export default class CompanionServer extends Integration {
@@ -50,9 +54,16 @@ export default class CompanionServer extends Integration {
 
   private ipcServer?: net.Server;
   private ipcServerClients: CompanionServerIpcClient[] = [];
+  private ipcAuthToken: string | null = null;
+  private ipcTokenFilePath: string | null = null;
   private stateStoreListener: ((state: PlayerState) => void) | null = null;
+  private progressChangedListener: (() => void) | null = null;
 
   private mdns?: mDNS.MulticastDNS;
+
+  public getIpcAuthToken(): string | null {
+    return this.ipcAuthToken;
+  }
 
   private createServer() {
     const configStore = this.getService(ConfigStore);
@@ -97,23 +108,66 @@ export default class CompanionServer extends Integration {
     });
   }
 
+  private getIpcDir() {
+    const dirtyPrefix = process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || process.env.TMP || process.env.TEMP || "/tmp";
+    const prefix = dirtyPrefix.replace(/\/$/, "");
+    const uid = typeof process.getuid === "function" ? process.getuid() : os.userInfo().uid;
+
+    return path.join(prefix, `ytmdesktop-${uid}`);
+  }
+
   private getIpcPath() {
     if (process.platform === "win32") {
       return `\\\\?\\pipe\\ytmdesktop-ipc`;
     }
 
-    const dirtyPrefix = process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || process.env.TMP || process.env.TEMP || "/tmp";
-    const prefix = dirtyPrefix.replace(/\/$/, "");
+    return path.join(this.getIpcDir(), "ytmdesktop-ipc");
+  }
 
-    return `${prefix}/ytmdesktop-ipc`;
+  private sendIpcStateUpdate(ipcClient: CompanionServerIpcClient, state: PlayerState) {
+    if (!ipcClient.authenticated || !ipcClient.version) return;
+    if (ipcClient.socket.destroyed || !ipcClient.socket.writable) return;
+
+    const eventNameBuffer = Buffer.from("state-update");
+    const stateBuffer = Buffer.from(JSON.stringify(TRANSFORM_PLAYER_STATE_FOR_VERSION[ipcClient.version](state)));
+    const buffer = Buffer.alloc(12 + eventNameBuffer.byteLength + stateBuffer.byteLength);
+    buffer.writeInt32LE(IpcOpcode.EVENT, 0);
+    buffer.writeInt32LE(eventNameBuffer.byteLength, 4);
+    buffer.writeInt32LE(stateBuffer.byteLength, 8);
+    eventNameBuffer.copy(buffer, 12);
+    stateBuffer.copy(buffer, 12 + eventNameBuffer.length);
+    ipcClient.socket.write(buffer);
+  }
+
+  private broadcastIpcStateUpdate(state: PlayerState) {
+    for (const ipcClient of this.ipcServerClients) {
+      this.sendIpcStateUpdate(ipcClient, state);
+    }
   }
 
   private createIpcServer() {
+    this.ipcAuthToken = crypto.randomBytes(32).toString("hex");
+    try {
+      const userDataDir = typeof app?.getPath === "function" ? app.getPath("userData") : null;
+      if (userDataDir) {
+        fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+        const tokenPath = path.join(userDataDir, "companion-ipc.token");
+        fs.writeFileSync(tokenPath, this.ipcAuthToken, { encoding: "utf8", mode: 0o600 });
+        if (process.platform !== "win32") {
+          fs.chmodSync(tokenPath, 0o600);
+        }
+        this.ipcTokenFilePath = tokenPath;
+      }
+    } catch (err) {
+      log.warn("ipc: failed to write companion-ipc.token", err);
+    }
+
     this.ipcServer = net.createServer(socket => {
       log.info("ipc: client connected");
       const ipcClient = new CompanionServerIpcClient(socket);
       this.ipcServerClients.push(ipcClient);
       let heartbeated = true;
+      let rxBuf = Buffer.alloc(0);
       const heartbeatInterval = setInterval(() => {
         if (!heartbeated) {
           log.info("ipc: client missed heartbeat - disconnecting");
@@ -122,49 +176,91 @@ export default class CompanionServer extends Integration {
         heartbeated = false;
       }, 30 * 1000);
 
-      socket.on("data", (data: Buffer<ArrayBuffer>) => {
+      socket.on("data", (chunk: Buffer) => {
         try {
-          const op: IpcOpcode = data.readInt32LE(0);
-          if (op === IpcOpcode.SELECT_VERSION) {
-            if (ipcClient.version) {
-              socket.destroy();
-              return;
-            }
-
-            const versionStringLength = data.readInt32LE(4);
-            if (versionStringLength > 255) {
-              socket.destroy();
-              return;
-            }
-            const selectedVersion = data.toString("utf-8", 8, 8 + versionStringLength);
-            if (API_VERSIONS.indexOf(selectedVersion) === -1) {
-              socket.destroy();
-              return;
-            }
-
-            log.info(`ipc: client selected api version ${selectedVersion}`);
-            ipcClient.version = selectedVersion;
-            
-            // Send initial state after version selection
-            const playerStateStore = this.getService(PlayerStateStore);
-            const state = playerStateStore.getState();
-            
-            const eventNameBuffer = Buffer.from("state-update");
-            const stateBuffer = Buffer.from(JSON.stringify(TRANSFORM_PLAYER_STATE_FOR_VERSION[ipcClient.version](state)));
-            const buffer = Buffer.alloc(12 + eventNameBuffer.byteLength + stateBuffer.byteLength);
-            buffer.writeInt32LE(IpcOpcode.EVENT, 0);
-            buffer.writeInt32LE(eventNameBuffer.byteLength, 4);
-            buffer.writeInt32LE(stateBuffer.byteLength, 8);
-            eventNameBuffer.copy(buffer, 12);
-            stateBuffer.copy(buffer, 12 + eventNameBuffer.length);
-            ipcClient.socket.write(buffer);
+          if (!Buffer.isBuffer(chunk)) return;
+          if (rxBuf.length + chunk.length > MAX_IPC_RX_BUFFER) {
+            log.warn("ipc: client exceeded max rx buffer - disconnecting");
+            socket.destroy();
+            return;
           }
+          rxBuf = Buffer.concat([rxBuf, chunk]);
 
-          if (op === IpcOpcode.PING) {
-            heartbeated = true;
-            const pong = Buffer.alloc(4);
-            pong.writeInt32LE(IpcOpcode.PONG);
-            socket.write(pong);
+          while (rxBuf.length >= 4) {
+            const op: IpcOpcode = rxBuf.readInt32LE(0);
+
+            if (op === IpcOpcode.PING) {
+              rxBuf = rxBuf.subarray(4);
+              if (!ipcClient.authenticated) {
+                log.warn("ipc: unauthenticated client sent PING - disconnecting");
+                socket.destroy();
+                return;
+              }
+              heartbeated = true;
+              const pong = Buffer.alloc(4);
+              pong.writeInt32LE(IpcOpcode.PONG, 0);
+              socket.write(pong);
+              continue;
+            }
+
+            if (op === IpcOpcode.AUTH || op === IpcOpcode.SELECT_VERSION) {
+              if (rxBuf.length < 8) {
+                break;
+              }
+              const payloadLen = rxBuf.readInt32LE(4);
+              if (payloadLen < 0 || payloadLen > 255) {
+                socket.destroy();
+                return;
+              }
+              const frameLen = 8 + payloadLen;
+              if (rxBuf.length < frameLen) {
+                break;
+              }
+
+              const payload = rxBuf.toString("utf-8", 8, frameLen);
+              rxBuf = rxBuf.subarray(frameLen);
+
+              if (op === IpcOpcode.AUTH) {
+                if (ipcClient.authenticated || !this.ipcAuthToken) {
+                  socket.destroy();
+                  return;
+                }
+                const expectedBuf = Buffer.from(this.ipcAuthToken, "utf8");
+                const actualBuf = Buffer.from(payload, "utf8");
+                if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+                  log.warn("ipc: client failed authentication - disconnecting");
+                  socket.destroy();
+                  return;
+                }
+                ipcClient.authenticated = true;
+                continue;
+              }
+
+              if (!ipcClient.authenticated) {
+                log.warn("ipc: unauthenticated client attempted SELECT_VERSION - disconnecting");
+                socket.destroy();
+                return;
+              }
+              if (ipcClient.version) {
+                socket.destroy();
+                return;
+              }
+              if (API_VERSIONS.indexOf(payload) === -1) {
+                socket.destroy();
+                return;
+              }
+
+              log.info(`ipc: client selected api version ${payload}`);
+              ipcClient.version = payload;
+
+              // Send initial state after version selection
+              const playerStateStore = this.getService(PlayerStateStore);
+              this.sendIpcStateUpdate(ipcClient, playerStateStore.getState());
+              continue;
+            }
+
+            socket.destroy();
+            return;
           }
         } catch {
           socket.destroy();
@@ -178,6 +274,7 @@ export default class CompanionServer extends Integration {
       socket.on("close", () => {
         log.info("ipc: client disconnected");
 
+        rxBuf = Buffer.alloc(0);
         clearInterval(heartbeatInterval);
 
         const clientIndex = this.ipcServerClients.indexOf(ipcClient);
@@ -189,36 +286,46 @@ export default class CompanionServer extends Integration {
 
     const pipePath = this.getIpcPath();
     if (process.platform !== "win32") {
+      const ipcDir = this.getIpcDir();
+      fs.mkdirSync(ipcDir, { recursive: true, mode: 0o700 });
+      const dirStat = fs.lstatSync(ipcDir);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        throw new Error(`Unsafe IPC directory: ${ipcDir}`);
+      }
+      if (typeof process.getuid === "function" && dirStat.uid !== process.getuid()) {
+        throw new Error(`IPC directory not owned by current user: ${ipcDir}`);
+      }
+      fs.chmodSync(ipcDir, 0o700);
+
       try {
         fs.unlinkSync(pipePath);
-      } catch (err: any) {
-        if (err.code !== "ENOENT") {
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
           throw err;
         }
       }
     }
 
     this.ipcServer.listen(pipePath, () => {
+      if (process.platform !== "win32") {
+        try {
+          fs.chmodSync(pipePath, 0o600);
+        } catch (err) {
+          log.warn("ipc: failed to chmod socket", err);
+        }
+      }
       log.info(`ipc: listening on ${pipePath}`);
     });
 
-    this.stateStoreListener = (state: PlayerState) => {
-      const eventNameBuffer = Buffer.from("state-update");
-      this.ipcServerClients.forEach(ipcClient => {
-        if (ipcClient.version) {
-          const stateBuffer = Buffer.from(JSON.stringify(TRANSFORM_PLAYER_STATE_FOR_VERSION[ipcClient.version](state)));
-          const buffer = Buffer.alloc(12 + eventNameBuffer.byteLength + stateBuffer.byteLength);
-          buffer.writeInt32LE(IpcOpcode.EVENT, 0);
-          buffer.writeInt32LE(eventNameBuffer.byteLength, 4);
-          buffer.writeInt32LE(stateBuffer.byteLength, 8);
-          eventNameBuffer.copy(buffer, 12);
-          stateBuffer.copy(buffer, 12 + eventNameBuffer.length);
-          ipcClient.socket.write(buffer);
-        }
-      });
-    };
     const playerStateStore = this.getService(PlayerStateStore);
+    this.stateStoreListener = (state: PlayerState) => {
+      this.broadcastIpcStateUpdate(state);
+    };
+    this.progressChangedListener = () => {
+      this.broadcastIpcStateUpdate(playerStateStore.getState());
+    };
     playerStateStore.on("state-changed", this.stateStoreListener);
+    playerStateStore.on("progress-changed", this.progressChangedListener);
   }
 
   private createMdnsServer() {
@@ -416,20 +523,63 @@ export default class CompanionServer extends Integration {
 
     memoryStore.set("companionServerAuthWindowEnabled", false);
     memoryStore.removeOnStateChanged(this.memoryStoryListenerCallback);
+    if (this.authWindowTimeout) {
+      clearTimeout(this.authWindowTimeout);
+      this.authWindowTimeout = null;
+    }
+
+    if (this.storeListener) {
+      this.storeListener();
+      this.storeListener = null;
+    }
     if (this.fastifyServer) {
       await this.fastifyServer.close();
-      if (this.storeListener) {
-        this.storeListener();
-      }
+      this.fastifyServer = undefined;
+    }
+
+    if (this.stateStoreListener) {
+      playerStateStore.off("state-changed", this.stateStoreListener);
+      this.stateStoreListener = null;
+    }
+    if (this.progressChangedListener) {
+      playerStateStore.off("progress-changed", this.progressChangedListener);
+      this.progressChangedListener = null;
+    }
+    const clients = this.ipcServerClients;
+    this.ipcServerClients = [];
+    for (const client of clients) {
+      client.socket.destroy();
     }
     if (this.ipcServer) {
-      this.ipcServer.close();
-      if (this.stateStoreListener) {
-        playerStateStore.off("state-changed", this.stateStoreListener);
+      await new Promise<void>(resolve => {
+        this.ipcServer!.close(() => resolve());
+      });
+      this.ipcServer = undefined;
+    }
+    this.ipcAuthToken = null;
+    if (this.ipcTokenFilePath) {
+      try {
+        fs.unlinkSync(this.ipcTokenFilePath);
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          log.warn("ipc: failed to remove token file", err);
+        }
+      }
+      this.ipcTokenFilePath = null;
+    }
+    if (process.platform !== "win32") {
+      try {
+        fs.unlinkSync(this.getIpcPath());
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          log.warn("ipc: failed to remove socket file", err);
+        }
       }
     }
+
     if (this.mdns) {
       this.mdns.destroy();
+      this.mdns = undefined;
     }
   }
 

@@ -10,7 +10,9 @@ export enum OPCode {
 }
 
 export default class IPCClient extends EventEmitter {
+  private static readonly MAX_RX_BUFFER_BYTES = 1024 * 1024;
   private socket!: Socket;
+  private rxBuffer: Buffer = Buffer.alloc(0);
 
   constructor() {
     super();
@@ -19,11 +21,13 @@ export default class IPCClient extends EventEmitter {
   }
 
   private createSocket() {
+    this.rxBuffer = Buffer.alloc(0);
     this.socket = new Socket();
     this.socket.on("connect", () => {
       this.emit("connect");
     });
     this.socket.on("close", (hadError: boolean) => {
+      this.rxBuffer = Buffer.alloc(0);
       this.emit("close", hadError);
     });
     this.socket.on("error", error => {
@@ -31,18 +35,39 @@ export default class IPCClient extends EventEmitter {
         this.emit("error", error);
       }
     });
-    this.socket.on("data", (buffer: Buffer) => {
-      try {
-        const op = buffer.readInt32LE(0);
-        const length = buffer.readInt32LE(4);
-        const json = JSON.parse(buffer.toString("utf-8", 8, 8 + length));
+    this.socket.on("data", (chunk: Buffer) => {
+      if (!Buffer.isBuffer(chunk)) return;
+      if (this.rxBuffer.length + chunk.length > IPCClient.MAX_RX_BUFFER_BYTES) {
+        this.rxBuffer = Buffer.alloc(0);
+        this.socket.destroy();
+        return;
+      }
 
-        this.emit("data", {
-          op,
-          json
-        });
-      } catch {
-        /* invalid json provided, ignore */
+      this.rxBuffer = Buffer.concat([this.rxBuffer, chunk]);
+
+      while (this.rxBuffer.length >= 8) {
+        const op = this.rxBuffer.readInt32LE(0);
+        const length = this.rxBuffer.readInt32LE(4);
+        if (length < 0 || length > IPCClient.MAX_RX_BUFFER_BYTES - 8) {
+          this.rxBuffer = Buffer.alloc(0);
+          this.socket.destroy();
+          return;
+        }
+
+        const totalLength = 8 + length;
+        if (this.rxBuffer.length < totalLength) {
+          break;
+        }
+
+        const payloadStr = this.rxBuffer.toString("utf-8", 8, totalLength);
+        this.rxBuffer = this.rxBuffer.subarray(totalLength);
+
+        try {
+          const json = JSON.parse(payloadStr);
+          this.emit("data", op, json);
+        } catch {
+          /* invalid json provided, ignore */
+        }
       }
     });
   }
@@ -87,6 +112,7 @@ export default class IPCClient extends EventEmitter {
   }
 
   public destroy() {
+    this.rxBuffer = Buffer.alloc(0);
     this.removeAllListeners();
     this.socket.destroy();
   }

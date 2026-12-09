@@ -76,7 +76,16 @@ declare global {
       // Miniplayer specific
       playerStore: {
         getState(): Promise<PlayerState | null>;
-        handleStateChanged(callback: (state: PlayerState) => void);
+        handleStateChanged(
+          callback: (state: PlayerState) => void,
+        ): (() => void) | void;
+        handleProgressChanged?(
+          callback: (payload: {
+            videoProgress: number;
+            progressCapturedAtMs: number;
+            videoId: string | null;
+          }) => void,
+        ): (() => void) | void;
       };
       executeCommandInYTMView(command: string, ...args: unknown[]);
       isWayland(): boolean;
@@ -103,7 +112,11 @@ declare global {
       addEventListener(
         event: "geometrychange",
         listener: (event: { visible: boolean }) => void,
-      );
+      ): void;
+      removeEventListener(
+        event: "geometrychange",
+        listener: (event: { visible: boolean }) => void,
+      ): void;
     };
   }
 }

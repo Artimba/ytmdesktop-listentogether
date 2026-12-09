@@ -99,7 +99,7 @@ export default abstract class Integration {
    */
   protected abstract onEnabled(): void;
   /**
-   * The integration has been enabled
+   * The integration has been disabled
    *
    * @remarks This is always run after the app has emitted ready
    */

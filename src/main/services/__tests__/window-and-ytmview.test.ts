@@ -32,48 +32,6 @@ const {
     });
   }
 
-  class FakeBrowserWindow extends EE {
-    public webContents = new FakeWebContents();
-    public contentView = {
-      addChildView: vi.fn(),
-      removeChildView: vi.fn(),
-      children: [] as any[],
-    };
-    public loadURL = vi.fn();
-    public loadFile = vi.fn();
-    public show = vi.fn();
-    public hide = vi.fn();
-    public focus = vi.fn();
-    public minimize = vi.fn();
-    public maximize = vi.fn();
-    public unmaximize = vi.fn();
-    public isMaximized = vi.fn(() => false);
-    public isMinimized = vi.fn(() => false);
-    public isVisible = vi.fn(() => true);
-    public isDestroyed = vi.fn(() => false);
-    public close = vi.fn(() => this.emit("close", { preventDefault: vi.fn() }));
-    public destroy = vi.fn(() => this.emit("closed"));
-    public getBounds = vi.fn(() => ({ x: 0, y: 0, width: 800, height: 600 }));
-    public setBounds = vi.fn();
-    public getContentSize = vi.fn(() => [800, 600]);
-    public setThumbarButtons = vi.fn();
-    public setProgressBar = vi.fn();
-    public setTitle = vi.fn();
-    public setMenu = vi.fn();
-    public removeMenu = vi.fn();
-    constructor(public opts: any) {
-      super();
-      browserWins.push(this);
-    }
-  }
-
-  class FakeBaseWindow extends FakeBrowserWindow {
-    constructor(opts: any) {
-      super(opts);
-      baseWins.push(this);
-    }
-  }
-
   class FakeAppView extends EE {
     public view = {
       webContents: new FakeWebContents(),
@@ -135,10 +93,9 @@ const {
 vi.mock("electron", () => ({
   app: mockApp,
   BaseWindow: class extends EventEmitter {
-    constructor(opts: any) {
+    constructor(_opts: any) {
       super();
-      const inst = new (require("node:events").EventEmitter)();
-      Object.assign(inst, {
+      Object.assign(this, {
         contentView: { addChildView: vi.fn(), removeChildView: vi.fn(), children: [] },
         show: vi.fn(),
         hide: vi.fn(),
@@ -156,6 +113,7 @@ vi.mock("electron", () => ({
         destroy: vi.fn(),
         getBounds: vi.fn(() => ({ x: 0, y: 0, width: 800, height: 600 })),
         setBounds: vi.fn(),
+        getContentBounds: vi.fn(() => ({ x: 0, y: 0, width: 800, height: 600 })),
         getSize: vi.fn(() => [800, 600]),
         getContentSize: vi.fn(() => [800, 600]),
         setThumbarButtons: vi.fn(),
@@ -164,14 +122,31 @@ vi.mock("electron", () => ({
         setMenu: vi.fn(),
         removeMenu: vi.fn(),
       });
-      mockBaseWindows.push(inst);
-      return inst as any;
+      mockBaseWindows.push(this);
+    }
+  },
+  WebContentsView: class extends EventEmitter {
+    constructor(_opts: any) {
+      super();
+      const wc = Object.assign(new (require("node:events").EventEmitter)(), {
+        send: vi.fn(),
+        loadURL: vi.fn(),
+        loadFile: vi.fn(),
+        openDevTools: vi.fn(),
+        ipc: { once: vi.fn() },
+      });
+      Object.assign(this, {
+        webContents: wc,
+        getBounds: vi.fn(() => ({ x: 0, y: 0, width: 800, height: 600 })),
+        setBounds: vi.fn(),
+        setVisible: vi.fn(),
+      });
     }
   },
   BrowserWindow: class extends EventEmitter {
     constructor(opts: any) {
       super();
-      const wc = Object.assign(new EventEmitter(), {
+      const wc = Object.assign(new (require("node:events").EventEmitter)(), {
         id: 101,
         send: vi.fn(),
         openDevTools: vi.fn(),
@@ -180,14 +155,14 @@ vi.mock("electron", () => ({
         getZoomFactor: vi.fn(() => 1),
         setWindowOpenHandler: vi.fn(),
         isDestroyed: vi.fn(() => false),
-        ipc: Object.assign(new EventEmitter(), {
+        ipc: Object.assign(new (require("node:events").EventEmitter)(), {
           handle: vi.fn(),
           removeHandler: vi.fn(),
           on: vi.fn(),
           removeListener: vi.fn(),
         }),
       });
-      const inst = Object.assign(new EventEmitter(), {
+      Object.assign(this, {
         webContents: wc,
         contentView: { addChildView: vi.fn(), removeChildView: vi.fn(), children: [] },
         loadURL: vi.fn(),
@@ -217,8 +192,7 @@ vi.mock("electron", () => ({
         removeMenu: vi.fn(),
         opts,
       });
-      mockBrowserWindows.push(inst);
-      return inst as any;
+      mockBrowserWindows.push(this);
     }
   },
   session: mockSession,
@@ -385,5 +359,106 @@ describe("AppWindow & YTMViewManager", () => {
     appearanceCb!({ zoom: 120 });
     expect(mgr.getView()).toBeUndefined();
     expect(AppView).toBeDefined();
+  });
+
+  it("AppWindow and AppView ready() use event promises without leaks, preserve progressBar === 0, and guard detachView", async () => {
+    const fakeManager = {
+      destroyWindow: vi.fn(),
+    } as unknown as AppWindowManager;
+
+    // AppWindow.ready() resolves on ready-to-show and cleans up listeners
+    const win = new AppWindow("Browser", fakeManager, {
+      name: "ReadyWin",
+      autoRecreate: true,
+      electronOptions: {},
+      waitForViews: true,
+      url: "https://ready.local",
+    });
+    const bw1 = mockBrowserWindows[0];
+    const readyPromise = win.ready();
+    expect(win.listenerCount("ready")).toBe(1);
+    expect(win.listenerCount("closed")).toBe(1);
+    bw1.emit("ready-to-show");
+    await expect(readyPromise).resolves.toBeUndefined();
+    expect(win.listenerCount("ready")).toBe(0);
+    expect(win.listenerCount("closed")).toBe(0);
+    // Calling ready() when already ready returns immediately without adding listeners
+    await expect(win.ready()).resolves.toBeUndefined();
+    expect(win.listenerCount("ready")).toBe(0);
+
+    // progressBar === 0 is preserved across window recreation
+    win.setProgressBar(0);
+    expect(bw1.setProgressBar).toHaveBeenCalledWith(0, undefined);
+    bw1.emit("closed"); // unexpected close with autoRecreate: true
+    const bw2 = mockBrowserWindows[1];
+    expect(bw2).toBeDefined();
+    expect(bw2.setProgressBar).toHaveBeenCalledWith(0, undefined);
+
+    // ready() rejects when closed before becoming ready, and rejects immediately if destroyed
+    const win2 = new AppWindow("Browser", fakeManager, {
+      name: "FailWin",
+      autoRecreate: false,
+      electronOptions: {},
+      waitForViews: true,
+      url: "https://fail.local",
+    });
+    const failReady = win2.ready();
+    win2.destroyWindow();
+    await expect(failReady).rejects.toThrow(/closed before becoming ready/i);
+    expect(win2.listenerCount("ready")).toBe(0);
+    expect(win2.listenerCount("closed")).toBe(0);
+    await expect(win2.ready()).rejects.toThrow(/destroyed before becoming ready/i);
+
+    // AppView.ready() resolves on dom-ready, rejects on closed, and cleans up listeners
+    const viewA = new AppView({
+      name: "main-view",
+      autoRecreate: false,
+      viewState: {},
+      electronOptions: {},
+      url: "https://music.youtube.com",
+    });
+    const viewReady = viewA.ready();
+    expect(viewA.listenerCount("ready")).toBe(1);
+    expect(viewA.listenerCount("closed")).toBe(1);
+    viewA.webContents!.emit("dom-ready");
+    await expect(viewReady).resolves.toBeUndefined();
+    expect(viewA.listenerCount("ready")).toBe(0);
+    expect(viewA.listenerCount("closed")).toBe(0);
+    await expect(viewA.ready()).resolves.toBeUndefined();
+
+    // AppWindow.detachView ignores unattached or mismatched view instances with same name
+    const baseWin = new AppWindow("Base", fakeManager, {
+      name: "HostBase",
+      autoRecreate: false,
+      electronOptions: {},
+      waitForViews: false,
+    });
+    const fakeSameNameView = new AppView({
+      name: "main-view",
+      autoRecreate: false,
+      viewState: {},
+      electronOptions: {},
+    });
+    const detachSpy = vi.spyOn(fakeSameNameView, "_detachFromWindow");
+    baseWin.attachView(viewA);
+    baseWin.detachView(fakeSameNameView);
+    expect(detachSpy).not.toHaveBeenCalled();
+    expect(viewA.getParentWindow()).toBe(baseWin);
+    baseWin.detachView(viewA);
+    expect(viewA.getParentWindow()).toBeNull();
+
+    // AppView closed before ready rejects and subsequent ready() throws destroyed
+    const viewB = new AppView({
+      name: "closing-view",
+      autoRecreate: false,
+      viewState: {},
+      electronOptions: {},
+    });
+    const viewBReady = viewB.ready();
+    viewB.webContents!.emit("render-process-gone");
+    await expect(viewBReady).rejects.toThrow(/closed before becoming ready/i);
+    expect(viewB.listenerCount("ready")).toBe(0);
+    expect(viewB.listenerCount("closed")).toBe(0);
+    await expect(viewB.ready()).rejects.toThrow(/destroyed before becoming ready/i);
   });
 });

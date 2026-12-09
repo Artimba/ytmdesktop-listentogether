@@ -673,19 +673,25 @@ describe("Standalone Blind Relay", () => {
       c.close();
     }
 
+    // Spoofing the leftmost XFF IP must NOT bypass rate-limiting on the rightmost trusted hop (10.0.0.1)
     await expect(
-      connectClient(url, { "x-forwarded-for": "198.51.100.10" }),
+      connectClient(url, { "x-forwarded-for": "198.51.100.99, 10.0.0.1" }),
+    ).rejects.toThrow(/429/);
+
+    // Direct connection from 10.0.0.1 is also rate-limited
+    await expect(
+      connectClient(url, { "x-forwarded-for": "10.0.0.1" }),
     ).rejects.toThrow(/429/);
 
     // Still blocked 1 ms before 60s window expires
     now += 59_999;
     await expect(
-      connectClient(url, { "x-forwarded-for": "198.51.100.10" }),
+      connectClient(url, { "x-forwarded-for": "198.51.100.99, 10.0.0.1" }),
     ).rejects.toThrow(/429/);
 
-    // Distinct forwarded IP succeeds when TRUST_PROXY is enabled
+    // Unrelated IP (including the spoofed leftmost 198.51.100.10) was not poisoned and succeeds
     const otherIpClient = await connectClient(url, {
-      "x-forwarded-for": "198.51.100.11",
+      "x-forwarded-for": "198.51.100.10",
     });
     const ch = await otherIpClient.nextMessage();
     expect(ch.type).toBe("HOST_CHALLENGE");
@@ -693,7 +699,7 @@ describe("Standalone Blind Relay", () => {
     // Window rolls over at exactly 60_000 ms
     now += 1;
     const resetClient = await connectClient(url, {
-      "x-forwarded-for": "198.51.100.10",
+      "x-forwarded-for": "198.51.100.10, 10.0.0.1",
     });
     expect((await resetClient.nextMessage()).type).toBe("HOST_CHALLENGE");
 
@@ -931,7 +937,7 @@ describe("Standalone Blind Relay", () => {
   });
 
   it("creates and resolves short invite codes via HTTP /invites endpoints", async () => {
-    const { url } = await startServer();
+    const { url } = await startServer({ rateLimitMax: 20 });
     const httpBase = url.replace(/^ws:/, "http:");
 
     const createRes = await fetch(`${httpBase}/invites`, {
@@ -955,5 +961,154 @@ describe("Standalone Blind Relay", () => {
 
     const missingRes = await fetch(`${httpBase}/invites/AAAA-BBBB`);
     expect(missingRes.status).toBe(404);
+
+    // Reject dangerous / non-ytmd URL schemes on /invites
+    for (const badUrl of [
+      "https://evil.example.com/invite",
+      "javascript:alert(1)",
+      "ytmd://play/dQw4w9WgXcQ",
+      "ytmd://listen/v1/",
+    ]) {
+      const badRes = await fetch(`${httpBase}/invites`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inviteUrl: badUrl }),
+      });
+      expect(badRes.status).toBe(400);
+    }
+  });
+
+  it("blocks guest-to-guest RELAY_FRAME, enforces maxRooms 4008 cap, and ensures passive pong does not extend idle expiry", async () => {
+    // 1. admitted_guest sending RELAY_FRAME to another guest is rejected with FORBIDDEN
+    const { url } = await startServer({ rateLimitMax: 20 });
+    const { host } = await createHostRoom(url, "room-g2g");
+    const { guest: guest1, peerId: peer1 } = await joinGuest(
+      url,
+      "room-g2g",
+      host,
+      { admit: true },
+    );
+    const { guest: guest2, peerId: peer2 } = await joinGuest(
+      url,
+      "room-g2g",
+      host,
+      { admit: true },
+    );
+
+    guest1.send({
+      type: "RELAY_FRAME",
+      targetPeerId: peer2,
+      payloadB64: Buffer.from("lateral-movement").toString("base64"),
+    });
+    const g2gErr = await guest1.nextMessage();
+    expect(g2gErr).toEqual({
+      type: "RELAY_ERROR",
+      code: "FORBIDDEN",
+      message: "Guests can only send frames to host",
+    });
+
+    // Also verify guest1 cannot spoof targetPeerId as another guest's peerId or relayPeerId "self"
+    guest1.send({
+      type: "RELAY_FRAME",
+      targetPeerId: peer1,
+      payloadB64: Buffer.from("echo-self").toString("base64"),
+    });
+    const selfErr = await guest1.nextMessage();
+    expect(selfErr.type).toBe("RELAY_ERROR");
+    if (selfErr.type === "RELAY_ERROR") {
+      expect(selfErr.code).toBe("FORBIDDEN");
+    }
+
+    // Ensure guest2 received zero frames
+    await expect(guest2.nextMessage(80)).rejects.toThrow(/Timed out/i);
+
+    // 2. rooms.size cap returns SERVER_FULL and close code 4008
+    const { url: cappedUrl } = await startServer({
+      maxRooms: 2,
+      rateLimitMax: 20,
+    });
+    await createHostRoom(cappedUrl, "cap-room-1");
+    await createHostRoom(cappedUrl, "cap-room-2");
+
+    const thirdHost = await connectClient(cappedUrl);
+    const ch3 = await thirdHost.nextMessage();
+    if (ch3.type !== "HOST_CHALLENGE") {
+      throw new Error("Expected challenge");
+    }
+    const keys3 = makeEd25519KeyPair();
+    thirdHost.send({
+      type: "HOST_CREATE",
+      lookupId: "cap-room-3",
+      hostPubKey: keys3.pubKeyB64,
+      sig: signChallenge(keys3.privateKey, ch3.challenge),
+    });
+    const capErr = await thirdHost.nextMessage();
+    expect(capErr.type).toBe("RELAY_ERROR");
+    if (capErr.type === "RELAY_ERROR") {
+      expect(capErr.code).toBe("SERVER_FULL");
+    }
+    expect((await thirdHost.closedPromise).code).toBe(4008);
+
+    // 3. Passive pong does NOT extend idleRoomTtlMs expiry
+    const sent = new Map<RelaySocket, string[]>();
+    const closed = new Map<RelaySocket, { code?: number; reason?: string }>();
+    const makeSock = (): RelaySocket => {
+      const sock: RelaySocket = {
+        get isOpen() {
+          return !closed.has(sock);
+        },
+        send(data: string) {
+          const list = sent.get(sock) ?? [];
+          list.push(data);
+          sent.set(sock, list);
+        },
+        close(code?: number, reason?: string) {
+          closed.set(sock, { code, reason });
+        },
+        terminate() {
+          closed.set(sock, { code: 1006, reason: "terminated" });
+        },
+        ping() {},
+      };
+      return sock;
+    };
+
+    const core = new BlindRelayCore({
+      heartbeatIntervalMs: 60_000,
+      idleRoomTtlMs: 90,
+      hostGraceMs: 50,
+    });
+    try {
+      const hostKeys = makeEd25519KeyPair();
+      const hostSock = makeSock();
+      const ch = core.handleConnection(hostSock);
+      core.handleMessage(
+        hostSock,
+        JSON.stringify({
+          type: "HOST_CREATE",
+          lookupId: "room-pong-idle",
+          hostPubKey: hostKeys.pubKeyB64,
+          sig: signChallenge(hostKeys.privateKey, ch),
+        }),
+      );
+
+      // Send repeated pongs every 25ms across 150ms (> 90ms idleRoomTtlMs)
+      for (let i = 0; i < 6; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+        core.handlePong(hostSock);
+      }
+
+      expect(core.getRoomCount()).toBe(0);
+      expect(closed.get(hostSock)?.code).toBe(4002);
+      const msgs = (sent.get(hostSock) ?? []).map((s) => JSON.parse(s));
+      expect(msgs).toContainEqual(
+        expect.objectContaining({
+          type: "RELAY_ERROR",
+          code: "ROOM_IDLE_EXPIRED",
+        }),
+      );
+    } finally {
+      core.dispose();
+    }
   });
 });

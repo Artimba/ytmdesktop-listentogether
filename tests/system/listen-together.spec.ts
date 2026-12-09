@@ -1,15 +1,18 @@
 import { expect, test } from "@playwright/test";
 import {
+  addLocalPlaylistInRoom,
   closeYtmdInstance,
   enqueueTrackInRoom,
   getListenTogetherState,
   launchYtmdInstance,
+  mockPlaylistResolution,
   simulateAdEnded,
   simulateAdStarted,
   simulateLocalPlaybackEvent,
   simulateTrackEnded,
   simulateTrackReady,
   simulateTrackUnavailable,
+  triggerQuickAddPlaylist,
   type YtmdE2EInstance,
 } from "./helpers/electron-app";
 
@@ -699,8 +702,18 @@ test.describe("Listen Together E2E", () => {
     await expect(friendsCard.locator(".lt-status-chip")).toContainText("Open");
     await expect(friendsCard).toContainText("HostAliceV2");
 
-    // Remove friend returns card to empty state
+    // Remove friend uses inline confirmation: Cancel keeps friend, Confirm removes it
     await friendsCard.locator('button[title="Remove friend"]').click();
+    await expect(friendsCard.locator(".lt-friend-remove-confirm")).toBeVisible();
+    await friendsCard
+      .locator(".lt-friend-remove-confirm")
+      .getByRole("button", { name: "Cancel" })
+      .click();
+    await expect(friendsCard.locator(".lt-friend-remove-confirm")).toHaveCount(0);
+    await expect(friendsCard).toContainText("HostAliceV2");
+
+    await friendsCard.locator('button[title="Remove friend"]').click();
+    await friendsCard.locator('button[title="Confirm remove friend"]').click();
     await expect(friendsCard).toContainText("No friends yet");
   });
 
@@ -1586,6 +1599,7 @@ test.describe("Listen Together E2E", () => {
     const guestFriendsCard = guest.listenTogetherPage.getByTestId("lt-friends-card");
     await expect(guestFriendsCard).toContainText("HostAlice");
     await guestFriendsCard.locator('button[title="Remove friend"]').click();
+    await guestFriendsCard.locator('button[title="Confirm remove friend"]').click();
     await expect(guestFriendsCard).toContainText("No friends yet");
 
     const rejoinRes = await guest.electronApp.evaluate(
@@ -1662,6 +1676,7 @@ test.describe("Listen Together E2E", () => {
     const guestFriendsCard = guest.listenTogetherPage.getByTestId("lt-friends-card");
     await expect(guestFriendsCard).toContainText("HostAlice");
     await guestFriendsCard.locator('button[title="Remove friend"]').click();
+    await guestFriendsCard.locator('button[title="Confirm remove friend"]').click();
     await expect(guestFriendsCard).toContainText("No friends yet");
 
     // HostAlice unfriends GuestBob AND GuestBob rejoins & immediately sends a new friend request simultaneously
@@ -1924,5 +1939,467 @@ test.describe("Listen Together E2E", () => {
     for (const inst of [host, dj, listener]) {
       await expect(inst.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(0);
     }
+  });
+
+  test("host adds playlist and album immediately while listener cannot add playlists or albums", async () => {
+    const host = await launchYtmdInstance();
+    instances.push(host);
+    const dj = await launchYtmdInstance();
+    instances.push(dj);
+    const listener = await launchYtmdInstance();
+    instances.push(listener);
+
+    await host.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await host.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      host.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const inviteUrl =
+      (await getListenTogetherState(host)).room?.inviteUrl ?? "";
+    expect(inviteUrl).toMatch(/^ytmd:\/\/l\//);
+
+    for (const [peer, name] of [
+      [dj, "DJBob"],
+      [listener, "ListenerCarol"],
+    ] as const) {
+      const joinRes = await peer.electronApp.evaluate(
+        (_electron, args: { url: string; displayName: string }) => {
+          const ctx = (globalThis as any).__ytmdE2E;
+          return ctx.listenTogetherService.joinByUrl(args.url, {
+            displayName: args.displayName,
+          });
+        },
+        { url: inviteUrl, displayName: name },
+      );
+      expect(joinRes).toEqual({ ok: true });
+    }
+
+    await expect
+      .poll(async () => (await getListenTogetherState(host)).room?.members.length ?? 0)
+      .toBe(3);
+
+    const hostState = await getListenTogetherState(host);
+    const listenerPeerId =
+      hostState.room?.members.find(
+        (m: { displayName: string }) => m.displayName === "ListenerCarol",
+      )?.peerId ?? "";
+    expect(listenerPeerId).not.toBe("");
+
+    await host.electronApp.evaluate((_e, targetPeerId: string) => {
+      const ctx = (globalThis as any).__ytmdE2E;
+      return ctx.listenTogetherService.handleCommand({
+        type: "moderateMember",
+        targetPeerId,
+        action: "make-listener",
+      });
+    }, listenerPeerId);
+
+    await expect
+      .poll(async () => (await getListenTogetherState(listener)).room?.role)
+      .toBe("listener");
+
+    const catalog = {
+      PL_host_mix: {
+        title: "Host Roadtrip Playlist",
+        tracks: [
+          {
+            videoId: "dQw4w9WgXcQ",
+            title: "Host Playlist 1",
+            author: "Artist One",
+            durationSec: 180,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "9bZkp7q19f0",
+            title: "Host Playlist 2",
+            author: "Artist Two",
+            durationSec: 190,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "kJQP7kiw5Fk",
+            title: "Host Playlist 3",
+            author: "Artist Three",
+            durationSec: 200,
+            thumbnailUrl: null,
+          },
+        ],
+      },
+      OLAK5uy_host_album: {
+        title: "Host Studio Album",
+        tracks: [
+          {
+            videoId: "3JZ_D3ELwOQ",
+            title: "Host Album 1",
+            author: "Album Band",
+            durationSec: 210,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "fJ9rUzIMcZQ",
+            title: "Host Album 2",
+            author: "Album Band",
+            durationSec: 220,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "JGwWNGJdvx8",
+            title: "Host Album 3",
+            author: "Album Band",
+            durationSec: 230,
+            thumbnailUrl: null,
+          },
+        ],
+      },
+    };
+    await mockPlaylistResolution(host, catalog);
+    await mockPlaylistResolution(listener, catalog);
+
+    // Host quick-adds a 3-track playlist -> all 3 sync immediately across all roles
+    await triggerQuickAddPlaylist(host, "PL_host_mix");
+    await expect
+      .poll(async () => (await getListenTogetherState(host)).room?.noticeBanner)
+      .toBe("Added 3 songs from playlist");
+
+    for (const inst of [host, dj, listener]) {
+      await expect(inst.listenTogetherPage.getByTestId("lt-now-playing")).toContainText(
+        "Host Playlist 1",
+      );
+      await expect(inst.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(2);
+    }
+
+    // Host opens a local album and adds it via addLocalPlaylistToQueue -> all 3 append immediately
+    await simulateLocalPlaybackEvent(host, {
+      kind: "playlist",
+      playlistId: "OLAK5uy_host_album",
+      videoId: "3JZ_D3ELwOQ",
+      title: "Host Studio Album",
+    });
+    const hostLocalAlbumRes = await addLocalPlaylistInRoom(host);
+    expect(hostLocalAlbumRes).toEqual({ ok: true });
+
+    for (const inst of [host, dj, listener]) {
+      await expect(inst.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(5);
+    }
+
+    // Listener attempts quickAddPlaylist and local album add -> blocked with notice and unchanged queue
+    await triggerQuickAddPlaylist(listener, "PL_host_mix");
+    await expect
+      .poll(async () => (await getListenTogetherState(listener)).room?.noticeBanner)
+      .toBe("Only Host and DJs can add songs");
+
+    await simulateLocalPlaybackEvent(listener, {
+      kind: "playlist",
+      playlistId: "OLAK5uy_host_album",
+      videoId: "3JZ_D3ELwOQ",
+      title: "Host Studio Album",
+    });
+    const listenerLocalAlbumRes = await addLocalPlaylistInRoom(listener);
+    expect(listenerLocalAlbumRes).toEqual({
+      ok: false,
+      error: "Listeners cannot add songs",
+    });
+
+    await listener.listenTogetherPage.waitForTimeout(300);
+    for (const inst of [host, dj, listener]) {
+      await expect(inst.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(5);
+    }
+  });
+
+  test("non-host DJ slowly stages playlists and albums respecting the 1s rate limit", async () => {
+    const host = await launchYtmdInstance();
+    instances.push(host);
+    const dj = await launchYtmdInstance();
+    instances.push(dj);
+
+    await host.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await host.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      host.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const inviteUrl =
+      (await getListenTogetherState(host)).room?.inviteUrl ?? "";
+    const joinRes = await dj.electronApp.evaluate(
+      (_electron, url: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        return ctx.listenTogetherService.joinByUrl(url, {
+          displayName: "DJBob",
+        });
+      },
+      inviteUrl,
+    );
+    expect(joinRes).toEqual({ ok: true });
+    await expect(dj.listenTogetherPage.getByTestId("lt-now-playing")).toBeVisible();
+
+    await enqueueTrackInRoom(host, {
+      entryId: "e-dj-opener",
+      videoId: "dQw4w9WgXcQ",
+      title: "Host Opener",
+      author: "Host",
+      durationSec: 200,
+      thumbnailUrl: null,
+    });
+    await expect(dj.listenTogetherPage.getByTestId("lt-now-playing")).toContainText(
+      "Host Opener",
+    );
+
+    await mockPlaylistResolution(dj, {
+      PL_dj_playlist: {
+        title: "DJ Evening Mix",
+        tracks: [
+          {
+            videoId: "9bZkp7q19f0",
+            title: "DJ Playlist 1",
+            author: "DJ Artist",
+            durationSec: 180,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "kJQP7kiw5Fk",
+            title: "DJ Playlist 2",
+            author: "DJ Artist",
+            durationSec: 185,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "3JZ_D3ELwOQ",
+            title: "DJ Playlist 3",
+            author: "DJ Artist",
+            durationSec: 190,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "fJ9rUzIMcZQ",
+            title: "DJ Playlist 4",
+            author: "DJ Artist",
+            durationSec: 195,
+            thumbnailUrl: null,
+          },
+        ],
+      },
+      OLAK5uy_dj_album: {
+        title: "DJ Midnight Album",
+        tracks: [
+          {
+            videoId: "JGwWNGJdvx8",
+            title: "DJ Album 1",
+            author: "Album Artist",
+            durationSec: 200,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "YQHsXMglC9A",
+            title: "DJ Album 2",
+            author: "Album Artist",
+            durationSec: 205,
+            thumbnailUrl: null,
+          },
+          {
+            videoId: "hT_nvWreIhg",
+            title: "DJ Album 3",
+            author: "Album Artist",
+            durationSec: 210,
+            thumbnailUrl: null,
+          },
+        ],
+      },
+    });
+
+    // 1. DJ quick-adds a 4-track playlist -> stages slowly over ~3s without hitting rate limit failures
+    const playlistStartMs = Date.now();
+    await triggerQuickAddPlaylist(dj, "PL_dj_playlist");
+
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(
+      4,
+      { timeout: 15_000 },
+    );
+    await expect(dj.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(
+      4,
+      { timeout: 15_000 },
+    );
+    const playlistElapsedMs = Date.now() - playlistStartMs;
+    expect(playlistElapsedMs).toBeGreaterThanOrEqual(2_500);
+
+    const afterPlaylistDjState = await getListenTogetherState(dj);
+    expect(
+      afterPlaylistDjState.room?.queue.map((t: { title: string }) => t.title),
+    ).toEqual(["DJ Playlist 1", "DJ Playlist 2", "DJ Playlist 3", "DJ Playlist 4"]);
+    expect(
+      afterPlaylistDjState.room?.queue.every(
+        (t: { addedByName: string }) => t.addedByName === "DJBob",
+      ),
+    ).toBe(true);
+    expect(afterPlaylistDjState.room?.rateLimitReason).toBeNull();
+    expect(afterPlaylistDjState.room?.noticeBanner).toBe(
+      "Added 4 songs from playlist",
+    );
+
+    // 2. Immediately add a 3-track album right after -> respects cooldown carryover and adds all 3
+    const albumStartMs = Date.now();
+    await triggerQuickAddPlaylist(dj, "OLAK5uy_dj_album");
+
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(
+      7,
+      { timeout: 15_000 },
+    );
+    await expect(dj.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(
+      7,
+      { timeout: 15_000 },
+    );
+    const albumElapsedMs = Date.now() - albumStartMs;
+    expect(albumElapsedMs).toBeGreaterThanOrEqual(2_000);
+
+    const afterAlbumHostState = await getListenTogetherState(host);
+    expect(
+      afterAlbumHostState.room?.queue.map((t: { title: string }) => t.title),
+    ).toEqual([
+      "DJ Playlist 1",
+      "DJ Playlist 2",
+      "DJ Playlist 3",
+      "DJ Playlist 4",
+      "DJ Album 1",
+      "DJ Album 2",
+      "DJ Album 3",
+    ]);
+  });
+
+  test("DJ playlist/album staging aborts on demotion and adapts when rate limit preset changes", async () => {
+    const host = await launchYtmdInstance();
+    instances.push(host);
+    const dj = await launchYtmdInstance();
+    instances.push(dj);
+
+    await host.listenTogetherPage.locator("#lt-display-name").fill("HostAlice");
+    await host.listenTogetherPage
+      .getByRole("button", { name: "Create Room" })
+      .click();
+    await expect(
+      host.listenTogetherPage.getByTestId("lt-invite-btn"),
+    ).toBeVisible();
+
+    const inviteUrl =
+      (await getListenTogetherState(host)).room?.inviteUrl ?? "";
+    const joinRes = await dj.electronApp.evaluate(
+      (_electron, url: string) => {
+        const ctx = (globalThis as any).__ytmdE2E;
+        return ctx.listenTogetherService.joinByUrl(url, {
+          displayName: "DJBob",
+        });
+      },
+      inviteUrl,
+    );
+    expect(joinRes).toEqual({ ok: true });
+    await expect(dj.listenTogetherPage.getByTestId("lt-now-playing")).toBeVisible();
+
+    await enqueueTrackInRoom(host, {
+      entryId: "e-adapt-opener",
+      videoId: "dQw4w9WgXcQ",
+      title: "Adapt Opener",
+      author: "Host",
+      durationSec: 200,
+      thumbnailUrl: null,
+    });
+    await expect(dj.listenTogetherPage.getByTestId("lt-now-playing")).toContainText(
+      "Adapt Opener",
+    );
+
+    const hostState = await getListenTogetherState(host);
+    const djPeerId =
+      hostState.room?.members.find(
+        (m: { displayName: string }) => m.displayName === "DJBob",
+      )?.peerId ?? "";
+    expect(djPeerId).not.toBe("");
+
+    await mockPlaylistResolution(dj, {
+      OLAK5uy_demote_album: {
+        title: "Demote Album",
+        tracks: [
+          { videoId: "9bZkp7q19f0", title: "Demote 1", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "kJQP7kiw5Fk", title: "Demote 2", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "3JZ_D3ELwOQ", title: "Demote 3", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "fJ9rUzIMcZQ", title: "Demote 4", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "JGwWNGJdvx8", title: "Demote 5", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "YQHsXMglC9A", title: "Demote 6", author: "Artist", durationSec: 180, thumbnailUrl: null },
+        ],
+      },
+      PL_strict_playlist: {
+        title: "Strict Adapt Playlist",
+        tracks: [
+          { videoId: "9bZkp7q19f0", title: "Strict 1", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "kJQP7kiw5Fk", title: "Strict 2", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "3JZ_D3ELwOQ", title: "Strict 3", author: "Artist", durationSec: 180, thumbnailUrl: null },
+          { videoId: "fJ9rUzIMcZQ", title: "Strict 4", author: "Artist", durationSec: 180, thumbnailUrl: null },
+        ],
+      },
+    });
+
+    // 1. Strict preset -> Off preset mid-playlist adapts pacing and finishes all tracks
+    await host.listenTogetherPage.getByTestId("lt-settings-btn").click();
+    await host.listenTogetherPage.locator("#lt-rate-limit").selectOption("strict");
+    await host.listenTogetherPage.locator('button[title="Back to room"]').click();
+    await expect
+      .poll(
+        async () =>
+          (await getListenTogetherState(dj)).room?.settings.rateLimitPreset,
+      )
+      .toBe("strict");
+
+    await triggerQuickAddPlaylist(dj, "PL_strict_playlist");
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(1);
+
+    // Wait 2.5s -> DJ respects 30s strict cooldown without hitting RATE_LIMITED
+    await dj.listenTogetherPage.waitForTimeout(2_500);
+    expect((await getListenTogetherState(host)).room?.queue).toHaveLength(1);
+    expect((await getListenTogetherState(dj)).room?.rateLimitReason).toBeNull();
+
+    // Host switches preset back to off -> staging immediately resumes and finishes all 4 tracks
+    await host.listenTogetherPage.getByTestId("lt-settings-btn").click();
+    await host.listenTogetherPage.locator("#lt-rate-limit").selectOption("off");
+    await host.listenTogetherPage.locator('button[title="Back to room"]').click();
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(
+      4,
+      { timeout: 15_000 },
+    );
+    await expect(dj.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(
+      4,
+      { timeout: 15_000 },
+    );
+
+    // 2. Demotion mid-album aborts remaining staged tracks
+    await host.electronApp.evaluate(() => {
+      const ctx = (globalThis as any).__ytmdE2E;
+      ctx.listenTogetherService.handleCommand({ type: "clearQueue" });
+    });
+    await expect(host.listenTogetherPage.getByTestId("lt-queue-row")).toHaveCount(0);
+    await dj.listenTogetherPage.waitForTimeout(1_200);
+
+    await triggerQuickAddPlaylist(dj, "OLAK5uy_demote_album");
+    await expect
+      .poll(async () => (await getListenTogetherState(host)).room?.queue.length ?? 0)
+      .toBeGreaterThanOrEqual(1);
+
+    await host.electronApp.evaluate((_e, targetPeerId: string) => {
+      const ctx = (globalThis as any).__ytmdE2E;
+      return ctx.listenTogetherService.handleCommand({
+        type: "moderateMember",
+        targetPeerId,
+        action: "make-listener",
+      });
+    }, djPeerId);
+
+    await expect
+      .poll(async () => (await getListenTogetherState(dj)).room?.role)
+      .toBe("listener");
+
+    await host.listenTogetherPage.waitForTimeout(2_500);
+    const countAfterDemote =
+      (await getListenTogetherState(host)).room?.queue.length ?? 0;
+    expect(countAfterDemote).toBeLessThan(6);
   });
 });

@@ -34,19 +34,15 @@ window.addEventListener("load", async () => {
     {
       createStyleSheet();
       const materialSymbols = createMaterialSymbolsLink();
-      let materialSymbolsLoaded = false;
-      materialSymbols.onload = () => {
-        materialSymbolsLoaded = true;
-      };
-      document.head.appendChild(materialSymbols);
-
       await new Promise<void>((resolve) => {
-        const interval = setInterval(async () => {
-          if (materialSymbolsLoaded) {
-            clearInterval(interval);
-            resolve();
-          }
-        }, 250);
+        const timeout = setTimeout(() => resolve(), 10_000);
+        const done = () => {
+          clearTimeout(timeout);
+          resolve();
+        };
+        materialSymbols.onload = done;
+        materialSymbols.onerror = done;
+        document.head.appendChild(materialSymbols);
       });
 
       setupCompletions |= YTMViewSetupCompletionFlags.Styles;
@@ -78,7 +74,7 @@ window.addEventListener("load", async () => {
     {
       overrideHistoryButtonDisplay();
       hideChromecastButton();
-      createAdditionalPlayerBarControls(); // Sort of broken as of new YTM player bar (10/03/26)
+      createAdditionalPlayerBarControls();
       addTimedLyrics();
 
       setupCompletions |= YTMViewSetupCompletionFlags.Extras;

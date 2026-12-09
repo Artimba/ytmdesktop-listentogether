@@ -56,6 +56,29 @@ export default class ProtectedAPIManager extends Service {
         return;
       }
 
+      if (event.senderFrame !== event.sender?.mainFrame) {
+        this.logger.warn(
+          `protectedapi: rejected bindPort from non-main frame on sender ${senderId}`,
+        );
+        return;
+      }
+
+      const frameUrl = event.senderFrame?.url;
+      if (typeof frameUrl === "string" && frameUrl.length > 0) {
+        let origin: string | null = null;
+        try {
+          origin = new URL(frameUrl).origin;
+        } catch {
+          origin = null;
+        }
+        if (origin !== "https://music.youtube.com") {
+          this.logger.warn(
+            `protectedapi: rejected bindPort from unauthorized origin on sender ${senderId}`,
+          );
+          return;
+        }
+      }
+
       const port = event.ports?.[0];
       if (!port) {
         this.logger.warn(
@@ -113,6 +136,12 @@ export default class ProtectedAPIManager extends Service {
       if (this.mainPort !== boundMainPort) return;
       if (event.data?.op === ProtectedAPIOpCode.ProvideAPIPort) {
         const apiName = event.data.name;
+        if (typeof apiName !== "string" || apiName.length === 0) {
+          this.logger.warn(
+            "protectedapi: rejected ProvideAPIPort with invalid API name",
+          );
+          return;
+        }
         const apiPort = event.ports?.[0] ?? null;
         if (!apiPort) {
           this.logger.warn(
@@ -140,6 +169,12 @@ export default class ProtectedAPIManager extends Service {
     return protectedApi;
   }
 }
+
+const FORBIDDEN_EMITTER_EVENTS = new Set([
+  "error",
+  "newListener",
+  "removeListener",
+]);
 
 export class ProtectedAPI extends EventEmitter {
   private port: ProtectedAPIPort | null = null;
@@ -179,14 +214,32 @@ export class ProtectedAPI extends EventEmitter {
       if (this.port !== boundPort) return;
 
       if (event.data?.op === ProtectedAPIOpCode.Message) {
-        this.emit(event.data.name, ...(event.data.args ?? []));
+        const eventName = event.data.name;
+        const eventArgs = event.data.args;
+        if (
+          typeof eventName !== "string" ||
+          !Array.isArray(eventArgs) ||
+          FORBIDDEN_EMITTER_EVENTS.has(eventName)
+        ) {
+          this.logger.warn(
+            `protectedapi: rejected invalid message '${String(eventName)}' on api '${this.name}'`,
+          );
+          return;
+        }
+        this.emit(eventName, ...eventArgs);
       }
 
       if (event.data?.op === ProtectedAPIOpCode.InvokeResponse) {
-        if (this.waitingInvokes.has(event.data.id)) {
+        if (
+          typeof event.data.id === "string" &&
+          this.waitingInvokes.has(event.data.id)
+        ) {
           const callback = this.waitingInvokes.get(event.data.id);
           this.waitingInvokes.delete(event.data.id);
-          if (callback) callback(...(event.data.args ?? []));
+          const responseArgs = Array.isArray(event.data.args)
+            ? event.data.args
+            : [];
+          if (callback) callback(...responseArgs);
         }
       }
     });
@@ -256,23 +309,29 @@ export class ProtectedAPI extends EventEmitter {
     );
   }
 
+  private evaluateCommandInterceptor(name: string, args: unknown[]): boolean {
+    if (!this.commandInterceptor) return true;
+    const isExecute = name === "execute" && typeof args[0] === "string";
+    const command = isExecute ? (args[0] as string) : name;
+    const commandArgs = isExecute ? args.slice(1) : args;
+    const allowed = this.commandInterceptor(command, ...commandArgs);
+    if (allowed === false) {
+      this.logger.warn(
+        `protectedapi: blocked command '${command}' on api '${this.name}'`,
+      );
+      return false;
+    }
+    return true;
+  }
+
   /**
    * Posts a RPC message to the other end of the ProtectedAPI
    * @param name RPC name
    * @param args RPC arguments
    */
   public postMessage(name: string, ...args: unknown[]) {
-    if (this.commandInterceptor) {
-      const isExecute = name === "execute" && typeof args[0] === "string";
-      const command = isExecute ? (args[0] as string) : name;
-      const commandArgs = isExecute ? args.slice(1) : args;
-      const allowed = this.commandInterceptor(command, ...commandArgs);
-      if (allowed === false) {
-        this.logger.warn(
-          `protectedapi: blocked command '${command}' on api '${this.name}'`,
-        );
-        return;
-      }
+    if (!this.evaluateCommandInterceptor(name, args)) {
+      return;
     }
 
     if (!this.port) {
@@ -298,25 +357,40 @@ export class ProtectedAPI extends EventEmitter {
     name: string,
     ...args: unknown[]
   ): Promise<unknown[]> {
+    if (!this.evaluateCommandInterceptor(name, args)) {
+      throw new Error(
+        `ProtectedAPI command '${name}' blocked on api '${this.name}'`,
+      );
+    }
+
+    if (!this.port) {
+      this.logger.warn(
+        `protectedapi: rejected invoke '${name}' on api '${this.name}' because no port is bound`,
+      );
+      throw new Error(`ProtectedAPI '${this.name}' has no bound port`);
+    }
+
     const invokeId = randomUUID();
+    const port = this.port;
     return new Promise((resolve, reject) => {
-      this.waitingInvokes.set(invokeId, (...args: unknown[]) => {
-        resolve(args);
-      });
-
-      this.port?.postMessage({
-        op: ProtectedAPIOpCode.Invoke,
-        id: invokeId,
-        name,
-        args,
-      });
-
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.waitingInvokes.has(invokeId)) {
           this.waitingInvokes.delete(invokeId);
           reject();
         }
       }, 30 * 1000);
+
+      this.waitingInvokes.set(invokeId, (...responseArgs: unknown[]) => {
+        clearTimeout(timer);
+        resolve(responseArgs);
+      });
+
+      port.postMessage({
+        op: ProtectedAPIOpCode.Invoke,
+        id: invokeId,
+        name,
+        args,
+      });
     });
   }
 }

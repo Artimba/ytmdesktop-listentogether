@@ -929,4 +929,66 @@ describe("scheduler: host reorderTrack and jumpToQueuedTrack", () => {
     expect(cleared.perDjQueues).toEqual({});
     expect(cleared.fifoOrder).toEqual([]);
   });
+
+  it("purgePeerTracks cleans djNextRound and lastEnqueueAtByDj without affecting other DJs", () => {
+    let state = createSchedulerState("fair-rr");
+    const r1 = enqueueDjTrack(state, "dj-a", makeTrack(1, { addedBy: "dj-a" }), "dj", "strict", 10_000);
+    if (!r1.ok) throw new Error("expected dj-a track 1");
+    state = r1.state;
+    const r2 = enqueueDjTrack(state, "dj-b", makeTrack(2, { addedBy: "dj-b" }), "dj", "strict", 11_000);
+    if (!r2.ok) throw new Error("expected dj-b track 2");
+    state = r2.state;
+    // Dequeue dj-a's track so djNextRound["dj-a"] advances to 1, then add another track for dj-a
+    state = dequeueNextTrack(state).state;
+    const r3 = enqueueDjTrack(state, "dj-a", makeTrack(3, { addedBy: "dj-a" }), "dj", "strict", 50_000);
+    if (!r3.ok) throw new Error("expected dj-a track 3");
+    state = r3.state;
+    state = pinTrackNext(state, "entry-3").state;
+    state = setAutoplayCandidates(state, [makeTrack(4, { addedBy: "dj-a", source: "autoplay" })]);
+
+    expect(state.djNextRound["dj-a"]).toBeDefined();
+    expect(state.lastEnqueueAtByDj["dj-a"]).toBe(50_000);
+
+    const purged = purgePeerTracks(state, "dj-a", undefined, "kick");
+    expect(purged.djNextRound["dj-a"]).toBeUndefined();
+    expect(purged.lastEnqueueAtByDj["dj-a"]).toBeUndefined();
+    expect(purged.perDjQueues["dj-a"]).toBeUndefined();
+    expect(purged.pinnedNext).toEqual([]);
+    expect(purged.autoplayPool).toEqual([]);
+
+    // dj-b metadata remains intact
+    expect(purged.djNextRound["dj-b"]).toBeDefined();
+    expect(purged.lastEnqueueAtByDj["dj-b"]).toBe(11_000);
+
+    // If dj-a returns immediately (at 50_100ms, within strict 30s cooldown), purged cooldown allows enqueue
+    const rejoined = enqueueDjTrack(purged, "dj-a", makeTrack(5, { addedBy: "dj-a" }), "dj", "strict", 50_100);
+    expect(rejoined.ok).toBe(true);
+    if (rejoined.ok) {
+      expect(rejoined.state.djNextRound["dj-a"]).toBe(purged.currentRound);
+    }
+  });
+
+  it("materializeQueue WeakMap memoization returns independent copies and invalidates on state updates", () => {
+    let state = createSchedulerState("fair-rr");
+    state = (enqueueDjTrack(state, "dj-a", makeTrack(1, { addedBy: "dj-a" }), "dj", "off", 10) as any).state;
+    state = (enqueueDjTrack(state, "dj-b", makeTrack(2, { addedBy: "dj-b" }), "dj", "off", 20) as any).state;
+
+    const first = materializeQueue(state);
+    const second = materializeQueue(state);
+    expect(first).toEqual(second);
+    expect(first).not.toBe(second);
+
+    // Mutating returned array must not poison cached array
+    first.pop();
+    expect(first).toHaveLength(1);
+    expect(materializeQueue(state)).toHaveLength(2);
+    expect(materializeQueue(state).map((t) => t.entryId)).toEqual(["entry-1", "entry-2"]);
+
+    // State update produces a fresh object and updates materialized output
+    const nextState = pinTrackNext(state, "entry-2").state;
+    expect(nextState).not.toBe(state);
+    expect(materializeQueue(nextState).map((t) => t.entryId)).toEqual(["entry-2", "entry-1"]);
+    // Original state snapshot cache remains unaffected
+    expect(materializeQueue(state).map((t) => t.entryId)).toEqual(["entry-1", "entry-2"]);
+  });
 });

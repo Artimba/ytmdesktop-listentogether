@@ -380,4 +380,142 @@ describe("ytmview playerstatestore init & waitForYTMPlayerApiReady", () => {
     await vi.advanceTimersByTimeAsync(250);
     await expect(readyPromise).resolves.toBeUndefined();
   });
+
+  it("ytmStore.subscribe ignores unrelated Redux dispatches and only posts updateFromStore when tracked slices change", async () => {
+    vi.resetModules();
+    const posted: Array<{ name: string; args: unknown[] }> = [];
+    const storeSubscribers: Array<() => void> = [];
+
+    const sharedQueue = {
+      items: [
+        {
+          playlistPanelVideoRenderer: {
+            selected: true,
+            videoId: "vid-1",
+            title: { runs: [{ text: "Track" }] },
+            thumbnail: { thumbnails: [] },
+            longBylineText: { runs: [] },
+          },
+        },
+      ],
+    };
+
+    const currentState: any = {
+      playerPage: {
+        playerPageTabSelectedIndex: 0,
+        playerOverlay: {
+          playerOverlayRenderer: {
+            actions: [{ likeButtonRenderer: { likeStatus: "INDIFFERENT" } }],
+          },
+        },
+      },
+      likeStatus: { videos: {} },
+      player: { volume: 65, adPlaying: false, muted: false },
+      queue: sharedQueue,
+      castStatus: { castAvailable: false },
+    };
+
+    const playerApi = {
+      getProgressState: vi.fn(() => ({ current: 0 })),
+      getPlayerState: vi.fn(() => 1),
+      getPlaylistId: vi.fn(() => ""),
+      getPlayerResponse: vi.fn(() => ({
+        playabilityStatus: { status: "OK" },
+        videoDetails: { videoId: "vid-1", title: "Track" },
+      })),
+      addEventListener: vi.fn(),
+    };
+
+    const ytmStore = {
+      getState: vi.fn(() => currentState),
+      subscribe: vi.fn((fn: () => void) => storeSubscribers.push(fn)),
+    };
+
+    vi.doMock("../ytmhook", () => ({
+      default: {
+        ytmStateStore: { store: ytmStore },
+        ytmPlayerController: { playerApi },
+      },
+    }));
+    vi.doMock("../protectedapimanager", () => ({
+      default: {
+        createOrGetAPI: vi.fn(() => ({
+          postMessage: vi.fn((name: string, ...args: unknown[]) =>
+            posted.push({ name, args }),
+          ),
+        })),
+      },
+    }));
+    vi.stubGlobal("window", { addEventListener: vi.fn() });
+
+    const mod = await import("../playerstatestore");
+    mod.default();
+
+    const storeUpdates = () =>
+      posted.filter((m) => m.name === "updateFromStore");
+    expect(storeUpdates()).toHaveLength(1);
+
+    // Unrelated Redux dispatches (tab index, castStatus, etc.) do NOT post duplicate updateFromStore
+    currentState.playerPage.playerPageTabSelectedIndex = 2;
+    currentState.castStatus = { castAvailable: true };
+    for (let i = 0; i < 10; i++) {
+      for (const fn of storeSubscribers) fn();
+    }
+    expect(storeUpdates()).toHaveLength(1);
+
+    // Changing volume triggers a single updateFromStore
+    currentState.player = { ...currentState.player, volume: 80 };
+    for (const fn of storeSubscribers) fn();
+    expect(storeUpdates()).toHaveLength(2);
+    expect(storeUpdates()[1].args).toEqual([
+      sharedQueue,
+      "INDIFFERENT",
+      80,
+      false,
+      false,
+    ]);
+
+    // Subsequent unrelated dispatch again skips posting
+    currentState.playerPage.playerPageTabSelectedIndex = 1;
+    for (const fn of storeSubscribers) fn();
+    expect(storeUpdates()).toHaveLength(2);
+
+    // Changing likeStatus or queue reference triggers updateFromStore
+    currentState.likeStatus = { videos: { "vid-1": "LIKE" } };
+    for (const fn of storeSubscribers) fn();
+    expect(storeUpdates()).toHaveLength(3);
+    expect(storeUpdates()[2].args[1]).toBe("LIKE");
+  });
+
+  it("waitForYTMPlayerApiReady rejects on 30s timeout and stops polling", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+
+    const isReady = vi.fn(() => false);
+    vi.doMock("../ytmhook", () => ({
+      default: {
+        ytmPlayerController: { playerApi: { isReady } },
+      },
+    }));
+
+    const mod = await import("../playerstatestore");
+
+    const readyPromise = mod.waitForYTMPlayerApiReady();
+    const assertion = expect(readyPromise).rejects.toThrow(
+      "Timed out waiting for YTM playerApi to become ready",
+    );
+
+    // Still pending just before 30s
+    await vi.advanceTimersByTimeAsync(29_750);
+    expect(isReady).toHaveBeenCalled();
+
+    // At 30s, rejects cleanly
+    await vi.advanceTimersByTimeAsync(250);
+    await assertion;
+
+    // Interval is cleared; advancing further does not poll isReady again
+    const callsAtTimeout = isReady.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(isReady).toHaveBeenCalledTimes(callsAtTimeout);
+  });
 });

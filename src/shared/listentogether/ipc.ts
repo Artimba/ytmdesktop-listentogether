@@ -112,10 +112,10 @@ export type ListenTogetherActiveRoomUIState = {
   degradedSync: boolean;
   audioBlocked: boolean;
   minorityUnavailable: boolean;
-  hostGraceRemainingMs: number | null;
+  hostGraceDeadlineMs: number | null;
   clickedCandidate: QueueTrackMeta | null;
   noticeBanner: string | null;
-  rateLimitRemainingSec: number;
+  rateLimitUntilMs: number | null;
   rateLimitReason: string | null;
   isLocalNetworkOnly: boolean;
   listeningMode: "room" | "local";

@@ -3,16 +3,27 @@ import log, { LogMessage } from "electron-log";
 import { redactInviteUrl, redactLogUrl } from "~shared/listentogether/logger";
 import Service from "../service";
 
+export const SANITIZED_LOG_MARKER = Symbol.for("ytmd.sanitizedLog");
+
 const SENSITIVE_KEY_RE =
   /passcode|roomcode|token|secret|password|privatekey|secretkey|keypair|authkey|lookupid|clientslug|authorization|cookie|sigurl|signalingurl|derpmapurl|inviteurl/i;
 
+function isPreSanitizedObject(val: unknown): boolean {
+  return Boolean(
+    val &&
+      typeof val === "object" &&
+      (val as Record<symbol, unknown>)[SANITIZED_LOG_MARKER] === true,
+  );
+}
+
 function sanitizeValue(val: unknown, depth = 0): unknown {
   if (depth > 4) return "[REDACTED]";
+  if (isPreSanitizedObject(val)) return val;
   if (typeof val === "string" || val instanceof String) {
     const str = val.toString();
-    const redacted = redactInviteUrl(redactLogUrl(str)).replaceAll(
-      /(?<=((https|http):\/\/)?.{1,64}(\..{1,64})?\..{1,64}\/)([\S]+)/gm,
-      "[REDACTED]",
+    const redacted = redactInviteUrl(redactLogUrl(str)).replace(
+      /(https?:\/\/[^/\s]+)\/\S+/gi,
+      "$1/[REDACTED]",
     );
     return val instanceof String ? new String(redacted) : redacted;
   }
@@ -60,6 +71,7 @@ export default class WatchDog extends Service {
       if (typeof data === "string" || data instanceof String) {
         if (data.includes("Third-party cookie will be blocked.")) return false;
       }
+      if (isPreSanitizedObject(data)) continue;
       message.data[i] = sanitizeValue(data);
     }
 

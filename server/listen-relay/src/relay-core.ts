@@ -105,6 +105,7 @@ export interface RelayLogger {
 }
 
 export interface BlindRelayOptions {
+  maxRooms?: number;
   maxPeersPerRoom?: number;
   maxPendingPerRoom?: number;
   pendingTtlMs?: number;
@@ -154,6 +155,8 @@ interface RoomState {
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const BASE64_FLEX_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
+const DEFAULT_MAX_ROOMS = 5_000;
+const MAX_SHORT_INVITES = 10_000;
 const DEFAULT_MAX_PEERS_PER_ROOM = 8;
 const DEFAULT_MAX_PENDING_PER_ROOM = 64;
 const DEFAULT_PENDING_TTL_MS = 10_000;
@@ -299,6 +302,7 @@ export class IpRateLimiter {
  * Pure room, challenge, slot, heartbeat, and blind frame forwarding engine.
  */
 export class BlindRelayCore {
+  private readonly maxRooms: number;
   private readonly maxPeersPerRoom: number;
   private readonly maxPendingPerRoom: number;
   private readonly pendingTtlMs: number;
@@ -317,6 +321,7 @@ export class BlindRelayCore {
   private readonly heartbeatTimer: ReturnType<typeof setInterval>;
 
   constructor(options: BlindRelayOptions = {}) {
+    this.maxRooms = options.maxRooms ?? DEFAULT_MAX_ROOMS;
     this.maxPeersPerRoom =
       options.maxPeersPerRoom ?? DEFAULT_MAX_PEERS_PER_ROOM;
     this.maxPendingPerRoom =
@@ -415,13 +420,6 @@ export class BlindRelayCore {
       return;
     }
     state.isAlive = true;
-
-    if (state.role.kind === "host") {
-      const room = this.rooms.get(state.role.lookupId);
-      if (room && room.hostSocket === socket) {
-        this.resetIdleTimer(room);
-      }
-    }
   }
 
   handleClose(socket: RelaySocket): void {
@@ -579,6 +577,25 @@ export class BlindRelayCore {
         "ROOM_EXISTS",
         "Room already exists",
         4009,
+      );
+      return;
+    }
+
+    if (this.rooms.size >= this.maxRooms) {
+      this.logger.warn(
+        {
+          event: "server_full",
+          lookupId: msg.lookupId,
+          roomCount: this.rooms.size,
+          maxRooms: this.maxRooms,
+        },
+        "Room creation rejected; server at maximum room capacity",
+      );
+      this.sendErrorAndClose(
+        state.socket,
+        "SERVER_FULL",
+        "Server has reached maximum room capacity",
+        4008,
       );
       return;
     }
@@ -1039,39 +1056,19 @@ export class BlindRelayCore {
       return;
     }
 
-    // Pending guests may only message the host to complete E2EE admission.
-    if (state.role.kind === "pending_guest" && msg.targetPeerId !== "host") {
+    // Guests may only message the host; guest-to-guest forwarding is forbidden.
+    if (msg.targetPeerId !== "host") {
       this.sendError(
         state.socket,
         "FORBIDDEN",
-        "Pending peers can only send frames to host",
+        "Guests can only send frames to host",
       );
       return;
     }
 
-    if (msg.targetPeerId === "host") {
-      this.sendOutbound(room.hostSocket, {
-        type: "RELAY_FRAME",
-        targetPeerId: "host",
-        fromPeerId: state.role.relayPeerId,
-        payloadB64: msg.payloadB64,
-      });
-      return;
-    }
-
-    const target = room.admittedPeers.get(msg.targetPeerId);
-    if (!target || !target.socket.isOpen) {
-      this.sendError(
-        state.socket,
-        "PEER_NOT_FOUND",
-        "Target peer not connected",
-      );
-      return;
-    }
-
-    this.sendOutbound(target.socket, {
+    this.sendOutbound(room.hostSocket, {
       type: "RELAY_FRAME",
-      targetPeerId: msg.targetPeerId,
+      targetPeerId: "host",
       fromPeerId: state.role.relayPeerId,
       payloadB64: msg.payloadB64,
     });
@@ -1228,9 +1225,8 @@ export class BlindRelayCore {
         this.shortInvites.delete(k);
       }
     }
-    if (this.shortInvites.size >= 10_000) {
-      const oldestKey = this.shortInvites.keys().next().value;
-      if (oldestKey) this.shortInvites.delete(oldestKey);
+    if (this.shortInvites.size >= MAX_SHORT_INVITES) {
+      throw new Error("Short invite store capacity reached");
     }
     const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
     let raw = "";

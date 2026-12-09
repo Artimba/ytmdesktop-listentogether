@@ -88,7 +88,7 @@ async function handleResetInvite() {
 
 async function handleConfirmEndRoom() {
   confirmEndRoom.value = false;
-  await dispatchCommand({ type: "leaveRoom" });
+  await dispatchCommand({ type: "leaveRoom", endForAll: true });
 }
 
 async function handleOpenLogFile() {

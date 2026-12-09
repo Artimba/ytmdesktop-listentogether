@@ -276,22 +276,49 @@ export function buildPlaybackAnchor(state: RoomState): PlaybackAnchor {
   };
 }
 
-export function projectLivePosSec(state: RoomState, nowMs: number): number {
+/** Projects a playback anchor's live position in seconds at `hostNowMs`. */
+export function projectAnchorPosSec(
+  anchor: Pick<
+    PlaybackAnchor,
+    | "desiredState"
+    | "pausedForAd"
+    | "videoId"
+    | "durationSec"
+    | "anchorPosSec"
+    | "anchorHostTimeMs"
+  >,
+  hostNowMs: number,
+): number {
   if (
-    state.desiredPlaybackState === "PLAYING" &&
-    !state.pausedForAd &&
-    state.currentTrack !== null
+    anchor.desiredState === "PLAYING" &&
+    !anchor.pausedForAd &&
+    anchor.videoId !== "" &&
+    anchor.durationSec > 0
   ) {
-    if (nowMs < state.anchorHostTimeMs) {
-      return state.anchorPosSec;
+    if (hostNowMs < anchor.anchorHostTimeMs) {
+      return anchor.anchorPosSec;
     }
-    const elapsedSec = (nowMs - state.anchorHostTimeMs) / 1000;
+    const elapsedSec = (hostNowMs - anchor.anchorHostTimeMs) / 1000;
     return Math.min(
-      state.currentTrack.durationSec,
-      Math.max(0, state.anchorPosSec + elapsedSec),
+      anchor.durationSec,
+      Math.max(0, anchor.anchorPosSec + elapsedSec),
     );
   }
-  return state.anchorPosSec;
+  return anchor.anchorPosSec;
+}
+
+export function projectLivePosSec(state: RoomState, nowMs: number): number {
+  return projectAnchorPosSec(
+    {
+      desiredState: state.desiredPlaybackState,
+      pausedForAd: state.pausedForAd,
+      videoId: state.currentTrack?.videoId ?? "",
+      durationSec: state.currentTrack?.durationSec ?? 0,
+      anchorPosSec: state.anchorPosSec,
+      anchorHostTimeMs: state.anchorHostTimeMs,
+    },
+    nowMs,
+  );
 }
 
 function isAdmin(state: RoomState, actorId: string): boolean {
@@ -1171,6 +1198,11 @@ export function reduceRoomEvent(
       }
       const clearInAdStatus =
         event.listeningMode === "local" && member.status === "in-ad";
+      const clearedInAdStatus =
+        state.desiredPlaybackState === "LOADING_BARRIER" &&
+        !state.loadingReadyPeers.includes(event.peerId)
+          ? "buffering"
+          : "synced";
       const resumeFromAd =
         event.listeningMode === "local" &&
         hadAdWait &&
@@ -1191,7 +1223,7 @@ export function reduceRoomEvent(
           [event.peerId]: {
             ...member,
             listeningMode: event.listeningMode,
-            status: clearInAdStatus ? "ready" : member.status,
+            status: clearInAdStatus ? clearedInAdStatus : member.status,
           },
         },
       };
@@ -1770,7 +1802,7 @@ export function reduceRoomEvent(
           const nextMembers = { ...state.members };
           delete nextMembers[event.targetPeerId];
 
-          let nextState: RoomState = {
+          const baseState: RoomState = {
             ...state,
             members: nextMembers,
             scheduler: purgePeerTracks(
@@ -1779,18 +1811,6 @@ export function reduceRoomEvent(
               logger,
               "kick",
             ),
-            loadingReadyPeers: state.loadingReadyPeers.filter(
-              (id) => id !== event.targetPeerId,
-            ),
-            endedVotes: state.endedVotes.filter(
-              (id) => id !== event.targetPeerId,
-            ),
-            unavailableVotes: state.unavailableVotes.filter(
-              (id) => id !== event.targetPeerId,
-            ),
-            skipVotes: state.skipVotes.filter(
-              (id) => id !== event.targetPeerId,
-            ),
           };
 
           logger.info?.("Kicked peer from room", {
@@ -1798,21 +1818,21 @@ export function reduceRoomEvent(
             targetPeerId: event.targetPeerId,
           });
 
-          const adCleanup = removePeerFromAdWaits(
-            nextState,
+          const reconciled = removePeerAndReconcile(
+            baseState,
             event.targetPeerId,
             nowMs,
             effects,
             logger,
             "KICK",
           );
-          nextState = adCleanup.state;
+          let nextState = reconciled.state;
           effects.push({
             type: "DISCONNECT_PEER",
             peerId: event.targetPeerId,
             reason: "kicked",
           });
-          if (adCleanup.anchorChanged) {
+          if (reconciled.anchorChanged) {
             emitSyncAnchor(nextState, effects);
           }
           emitMembersUpdated(nextState, effects);
@@ -1949,9 +1969,14 @@ export function reduceRoomEvent(
           delete nextWaiting[peerId];
           const existingMember = nextMembers[peerId];
           if (existingMember && existingMember.status === "in-ad") {
+            const targetStatus =
+              nextState.desiredPlaybackState === "LOADING_BARRIER" &&
+              !nextState.loadingReadyPeers.includes(peerId)
+                ? "buffering"
+                : "synced";
             nextMembers[peerId] = {
               ...existingMember,
-              status: "ready",
+              status: targetStatus,
             };
             membersChanged = true;
           }

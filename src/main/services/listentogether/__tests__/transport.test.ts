@@ -1203,4 +1203,92 @@ describe("transport", () => {
     // Allow microtasks/nextTick for ws.terminate() async 'error' event to fire
     await new Promise((resolve) => setTimeout(resolve, 30));
   });
+
+  it("RelayWsTransport drops spoofed RELAY_FRAME with fromPeerId !== 'host' and delivers valid host frames", async () => {
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          wss.close(() => resolve());
+        }),
+    );
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const addr = wss.address();
+    if (!addr || typeof addr === "string") {
+      throw new Error("Expected numeric port");
+    }
+
+    let serverWs!: WebSocket;
+    wss.on("connection", (ws) => {
+      serverWs = ws;
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8"));
+        if (msg.type === "GUEST_JOIN") {
+          ws.send(
+            JSON.stringify({
+              type: "GUEST_JOIN",
+              lookupId: msg.lookupId,
+              relayPeerId: "peer-victim",
+            }),
+          );
+          ws.send(
+            JSON.stringify({
+              type: "RELAY_PEER_ADMITTED",
+              relayPeerId: "peer-victim",
+            }),
+          );
+        }
+      });
+    });
+
+    const spy = createSpyLogger();
+    const transport = new RelayWsTransport({
+      signalingUrl: "wss://relay.example.com/ws",
+      lookupId: "spoof-lookup",
+      lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+      createWebSocket: (_url, opts) =>
+        new WebSocket(`ws://127.0.0.1:${addr.port}`, opts),
+      heartbeatIntervalMs: 0,
+      logger: spy.logger,
+    });
+    cleanups.push(() => transport.close());
+
+    const conn = await transport.connect();
+    const delivered: string[] = [];
+    conn.onMessage((buf) => {
+      delivered.push(buf.toString("utf8"));
+    });
+
+    // Send spoofed frames: another peer ID, self peer ID, and missing fromPeerId
+    serverWs.send(
+      JSON.stringify({
+        type: "RELAY_FRAME",
+        targetPeerId: "peer-victim",
+        fromPeerId: "peer-attacker",
+        payloadB64: Buffer.from("spoofed-1").toString("base64"),
+      }),
+    );
+    serverWs.send(
+      JSON.stringify({
+        type: "RELAY_FRAME",
+        targetPeerId: "peer-victim",
+        payloadB64: Buffer.from("spoofed-no-from").toString("base64"),
+      }),
+    );
+
+    // Send legitimate frame from host
+    serverWs.send(
+      JSON.stringify({
+        type: "RELAY_FRAME",
+        targetPeerId: "peer-victim",
+        fromPeerId: "host",
+        payloadB64: Buffer.from("authentic-host").toString("base64"),
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(delivered).toEqual(["authentic-host"]);
+    });
+    expect(spy.dump()).toContain("dropped RELAY_FRAME not from host");
+  });
 });

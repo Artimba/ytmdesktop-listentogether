@@ -1,3 +1,4 @@
+import { net, protocol } from "electron";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({
@@ -67,6 +68,71 @@ describe("ProtocolManager deep-link parsing and gating", () => {
       ).toBeNull();
       expect(parseYtmdProtocolUrl("ytmd://listen/v1/")).toBeNull();
       expect(parseYtmdProtocolUrl("ytmd://l/")).toBeNull();
+
+      // Exploit inputs: path traversal in videoId/playlistId, invalid videoId, dangerous schemes
+      expect(parseYtmdProtocolUrl("ytmd://play/../../etc/passwd")).toBeNull();
+      expect(parseYtmdProtocolUrl("ytmd://play/short")).toBeNull();
+      expect(
+        parseYtmdProtocolUrl("ytmd://play/dQw4w9WgXcQ/PL$inject"),
+      ).toBeNull();
+      expect(parseYtmdProtocolUrl("javascript:alert(1)")).toBeNull();
+      expect(parseYtmdProtocolUrl("file:///etc/passwd")).toBeNull();
+      expect(
+        parseYtmdProtocolUrl(
+          `ytmd://listen/v1/${"a".repeat(MAX_YTMD_PROTOCOL_URL_LENGTH)}`,
+        ),
+      ).toBeNull();
+    });
+  });
+
+  describe("ytmd-app:// protocol path-traversal & host allowlist", () => {
+    it("blocks disallowed hosts and directory traversal attempts on ytmd-app://", async () => {
+      let registeredHandler: ((req: Request) => Promise<Response>) | null = null;
+      vi.mocked(protocol.handle).mockImplementation((scheme, handler: any) => {
+        if (scheme === "ytmd-app") {
+          registeredHandler = handler;
+        }
+      });
+
+      const pm = new ProtocolManager();
+      pm.onInitialized();
+      expect(registeredHandler).toBeTypeOf("function");
+
+      // Disallowed host -> 404
+      const badHostRes = await registeredHandler!(
+        new Request("ytmd-app://evil-host/index.html"),
+      );
+      expect(badHostRes.status).toBe(404);
+
+      // Malformed URL -> 400
+      const malformedRes = await registeredHandler!({
+        url: "not a valid url",
+      } as Request);
+      expect(malformedRes.status).toBe(400);
+
+      // Empty assets root -> 403 Policy Violation (isSafePath rejects empty relativePath)
+      const emptyAssetsRes = await registeredHandler!(
+        new Request("ytmd-app://main/assets/"),
+      );
+      expect(emptyAssetsRes.status).toBe(403);
+      expect(net.fetch).not.toHaveBeenCalled();
+
+      // Traversal segments in URL are normalized within windows/main and never escape root
+      vi.mocked(net.fetch).mockResolvedValue(new Response("ok", { status: 200 }));
+      const traversalRes = await registeredHandler!(
+        new Request("ytmd-app://main/../../etc/passwd"),
+      );
+      expect(traversalRes.status).toBe(200);
+      const fetchedUrl = vi.mocked(net.fetch).mock.calls[0]?.[0] as string;
+      expect(fetchedUrl).toContain("/windows/main/etc/passwd");
+
+      // Legitimate app route succeeds via net.fetch
+      vi.mocked(net.fetch).mockClear();
+      const validRes = await registeredHandler!(
+        new Request("ytmd-app://main/index.html"),
+      );
+      expect(validRes.status).toBe(200);
+      expect(net.fetch).toHaveBeenCalledTimes(1);
     });
   });
 

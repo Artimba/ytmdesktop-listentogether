@@ -446,11 +446,19 @@ describe("listentogether pure helpers", () => {
         nextVideo: origPlayerNextVideo,
         previousVideo: origPlayerPreviousVideo,
         getCurrentTime: () => currentTime,
+        getPlayerState: () => 1,
         getPlayerResponse: () => playerResponse,
         addEventListener: vi.fn((name: string, fn: (payload: any) => void) => {
           const list = playerEventListeners.get(name) ?? [];
           list.push(fn);
           playerEventListeners.set(name, list);
+        }),
+        removeEventListener: vi.fn((name: string, fn: (payload: any) => void) => {
+          const list = playerEventListeners.get(name) ?? [];
+          playerEventListeners.set(
+            name,
+            list.filter((item) => item !== fn),
+          );
         }),
       };
 
@@ -685,6 +693,7 @@ describe("listentogether pure helpers", () => {
       }
     });
 
+
     it("preserves user pre-existing mute across loadExactVideo barrier and syncPlayback", async () => {
       const h = createSetupHarness({ initialMuted: true });
       try {
@@ -702,6 +711,7 @@ describe("listentogether pure helpers", () => {
         h.handle.cleanup();
       }
     });
+
 
     it("suppresses YTM auto-advance at end of room track instead of routing to local mode", async () => {
       const h = createSetupHarness({ initialMuted: false, currentTime: 0 });
@@ -738,6 +748,7 @@ describe("listentogether pure helpers", () => {
         h.handle.cleanup();
       }
     });
+
 
     it("allows clicking tracks and playlists to play locally without blocking and resolves local metadata", async () => {
       const fetchFn = vi.fn(async () => ({
@@ -826,6 +837,7 @@ describe("listentogether pure helpers", () => {
         h.handle.cleanup();
       }
     });
+
 
     it("enters local listening mode on first playerApi.loadVideoByPlayerVars and onVideoDataChange user switch without reloading room track, and forwards logs when enabled", async () => {
       const h1 = createSetupHarness({ forwardViewLogs: true });
@@ -980,6 +992,7 @@ describe("listentogether pure helpers", () => {
       }
     });
 
+
     it("intercepts capture-phase yt-action queueAddEndpoint for tracks and playlists", async () => {
       const fetchFn = vi.fn(async (url: string) => {
         expect(url).toContain("/youtubei/v1/music/get_queue");
@@ -1058,6 +1071,7 @@ describe("listentogether pure helpers", () => {
         h.handle.cleanup();
       }
     });
+
 
     it("blocks locked playerApi and mediaSession handlers for Guests, forwards Host transport, and restores on cleanup", async () => {
       const h = createSetupHarness();
@@ -1158,6 +1172,9 @@ describe("listentogether pure helpers", () => {
         expect(h.originals.origPlayVideo).toHaveBeenCalledTimes(1);
         expect(guestMediaPlay).toHaveBeenCalledTimes(1);
       } finally {
+        expect(h.playerEventListeners.get("onStateChange")?.length).toBeGreaterThan(0);
+        expect(h.playerEventListeners.get("onVideoDataChange")?.length).toBeGreaterThan(0);
+
         h.handle.cleanup();
         expect(h.fakePlayerApi.playVideo).toBe(h.originals.origPlayVideo);
         expect(h.fakePlayerApi.pauseVideo).toBe(h.originals.origPauseVideo);
@@ -1166,6 +1183,16 @@ describe("listentogether pure helpers", () => {
         expect(h.fakePlayerApi.previousVideo).toBe(
           h.originals.origPlayerPreviousVideo,
         );
+        expect(h.fakePlayerApi.removeEventListener).toHaveBeenCalledWith(
+          "onStateChange",
+          expect.any(Function),
+        );
+        expect(h.fakePlayerApi.removeEventListener).toHaveBeenCalledWith(
+          "onVideoDataChange",
+          expect.any(Function),
+        );
+        expect(h.playerEventListeners.get("onStateChange")).toEqual([]);
+        expect(h.playerEventListeners.get("onVideoDataChange")).toEqual([]);
         expect(h.fakeMediaSession.setActionHandler).toBe(
           h.originals.origSetActionHandler,
         );
@@ -1222,6 +1249,7 @@ describe("listentogether pure helpers", () => {
         h.handle.cleanup();
       }
     });
+
 
     it("resolves metadata via fetch and ajaxPromise fallback, rejects live tracks, and never rejects", async () => {
       // 1) Fetch path with wrapper renderer, lengthText, and live rejection
@@ -1412,6 +1440,7 @@ describe("listentogether pure helpers", () => {
       }
     });
 
+
     it("logs HTTP failures from fetchAutoplayCandidates without throwing", async () => {
       const h = createSetupHarness();
       try {
@@ -1426,6 +1455,147 @@ describe("listentogether pure helpers", () => {
         );
       } finally {
         h.handle.cleanup();
+      }
+    });
+
+
+    it("assigns positive fallback durationSec in resolvePlaylistTracks /browse fallback when duration text is missing", async () => {
+      const fetchFn = vi.fn(async (url: string) => {
+        if (url.includes("/youtubei/v1/next")) {
+          return {
+            ok: false,
+            status: 404,
+            json: async () => ({}),
+          } as Response;
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            header: {
+              musicDetailHeaderRenderer: {
+                title: { simpleText: "Browse Album" },
+              },
+            },
+            contents: {
+              items: [
+                {
+                  musicResponsiveListItemRenderer: {
+                    playlistItemData: { videoId: "dQw4w9WgXcQ" },
+                    flexColumns: [
+                      {
+                        musicResponsiveListItemFlexColumnRenderer: {
+                          text: { runs: [{ text: "No Duration Track" }] },
+                        },
+                      },
+                      {
+                        musicResponsiveListItemFlexColumnRenderer: {
+                          text: { runs: [{ text: "Test Artist" }] },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+        } as Response;
+      }) as unknown as typeof fetch;
+
+      const h = createSetupHarness({ fetchFn });
+      try {
+        const res = await h.invoke<{
+          ok: boolean;
+          title?: string;
+          tracks?: Array<{ videoId: string; title: string; durationSec: number }>;
+        }>("resolvePlaylistTracks", {
+          playlistId: "OLAK5uy_browse_fallback",
+          limit: 25,
+        });
+        expect(res.ok).toBe(true);
+        expect(res.title).toBe("Browse Album");
+        expect(res.tracks).toEqual([
+          {
+            videoId: "dQw4w9WgXcQ",
+            title: "No Duration Track",
+            author: "Test Artist",
+            durationSec: 180,
+            thumbnailUrl: null,
+          },
+        ]);
+      } finally {
+        h.handle.cleanup();
+      }
+    });
+
+    it("times out cleanly when openAddToPlaylist or resolvePlaylistTracks browse ajaxPromise hangs", async () => {
+      vi.useFakeTimers();
+      try {
+        const ytApp = {
+          dispatchEvent: vi.fn((event: any) => {
+            event.detail?.returnValue?.push({
+              ajaxPromise: new Promise(() => {}),
+            });
+            return true;
+          }),
+        };
+        const fetchFn = vi.fn(async (url: string) => {
+          if (url.includes("/youtubei/v1/next")) {
+            return { ok: false, status: 404, json: async () => ({}) } as Response;
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              header: {
+                musicDetailHeaderRenderer: {
+                  title: { simpleText: "Fallback After Timeout" },
+                },
+              },
+              contents: { items: [] },
+            }),
+          } as Response;
+        }) as unknown as typeof fetch;
+
+        const h = createSetupHarness({
+          fetchFn,
+          ytmusicAppElement: ytApp,
+          timers: {
+            setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+            clearTimeout: (id) => globalThis.clearTimeout(id),
+          },
+        });
+
+        try {
+          const openPromise = h.invoke<{ ok: boolean; error?: string }>(
+            "openAddToPlaylist",
+            { videoId: "dQw4w9WgXcQ" },
+          );
+          await vi.advanceTimersByTimeAsync(8_000);
+          await expect(openPromise).resolves.toEqual({
+            ok: false,
+            error: "YTM_SERVICE_REQUEST_FAILED",
+          });
+
+          const resolvePromise = h.invoke<{
+            ok: boolean;
+            title?: string;
+            tracks?: unknown[];
+          }>("resolvePlaylistTracks", {
+            playlistId: "OLAK5uy_timeout_fallback",
+            limit: 10,
+          });
+          await vi.advanceTimersByTimeAsync(8_000);
+          await expect(resolvePromise).resolves.toEqual({
+            ok: true,
+            title: "Fallback After Timeout",
+            tracks: [],
+          });
+        } finally {
+          h.handle.cleanup();
+        }
+      } finally {
+        vi.useRealTimers();
       }
     });
   });
@@ -1825,7 +1995,9 @@ describe("listentogether pure helpers", () => {
     it("calls playerApi.playVideo() on adStarted when locked in room mode so pausedForBarrier does not freeze an ad", async () => {
       const handlers = new Map<string, (e: any) => unknown>();
       const posted: Array<{ channel: string; payload: unknown }> = [];
-      let storeSubscriber: (() => void) | null = null;
+      const storeSubscriberBox: { current: (() => void) | null } = {
+        current: null,
+      };
       let adPlaying = false;
       const playVideo = vi.fn();
 
@@ -1849,9 +2021,9 @@ describe("listentogether pure helpers", () => {
         ytmStore: {
           getState: () => ({ player: { adPlaying } }),
           subscribe: (fn: () => void) => {
-            storeSubscriber = fn;
+            storeSubscriberBox.current = fn;
             return () => {
-              storeSubscriber = null;
+              storeSubscriberBox.current = null;
             };
           },
         } as any,
@@ -1894,7 +2066,7 @@ describe("listentogether pure helpers", () => {
         });
 
         adPlaying = true;
-        storeSubscriber?.();
+        storeSubscriberBox.current?.();
 
         expect(playVideo).toHaveBeenCalledTimes(1);
         expect(posted).toContainEqual({
@@ -1903,6 +2075,238 @@ describe("listentogether pure helpers", () => {
         });
       } finally {
         handle.cleanup();
+      }
+    });
+
+    it("quick-add domObserver skips own buttons, debounces external additions, and clears pending reset timers on cleanup", async () => {
+      vi.useFakeTimers();
+      const observerBox: { current: ((records: MutationRecord[]) => void) | null } = {
+        current: null,
+      };
+      const observeSpy = vi.fn();
+      const disconnectSpy = vi.fn();
+
+      vi.stubGlobal(
+        "MutationObserver",
+        class FakeObserver {
+          constructor(cb: (records: MutationRecord[]) => void) {
+            observerBox.current = cb;
+          }
+          observe = observeSpy;
+          disconnect = disconnectSpy;
+        },
+      );
+
+      try {
+        const makeEl = (tag: string, extra: Record<string, any> = {}) => {
+          const attrs = new Map<string, string>();
+          const classes = new Set<string>();
+          const listeners = new Map<string, Array<(e: any) => void>>();
+          const el: any = {
+            nodeType: 1,
+            tagName: tag.toUpperCase(),
+            id: "",
+            attrs,
+            classes,
+            children: [] as any[],
+            parent: null as any,
+            get firstChild() {
+              return el.children[0] ?? null;
+            },
+            classList: {
+              add: (c: string) => classes.add(c),
+              remove: (c: string) => classes.delete(c),
+              contains: (c: string) => classes.has(c),
+            },
+            setAttribute: (k: string, v: string) => {
+              attrs.set(k, v);
+              if (k === "id") el.id = v;
+            },
+            getAttribute: (k: string) => attrs.get(k) ?? null,
+            hasAttribute: (k: string) => attrs.has(k),
+            closest: (sel: string) => {
+              if (sel === "[data-lt-add-btn]") {
+                let cur: any = el;
+                while (cur) {
+                  if (cur.hasAttribute?.("data-lt-add-btn")) return cur;
+                  cur = cur.parent;
+                }
+              }
+              return null;
+            },
+            addEventListener: (t: string, fn: (e: any) => void) => {
+              const arr = listeners.get(t) ?? [];
+              arr.push(fn);
+              listeners.set(t, arr);
+            },
+            click: () => {
+              for (const fn of listeners.get("click") ?? []) {
+                fn({
+                  preventDefault: vi.fn(),
+                  stopPropagation: vi.fn(),
+                  stopImmediatePropagation: vi.fn(),
+                });
+              }
+            },
+            appendChild: (c: any) => {
+              c.parent = el;
+              el.children.push(c);
+              return c;
+            },
+            removeChild: (c: any) => {
+              el.children = el.children.filter((x: any) => x !== c);
+              c.parent = null;
+              return c;
+            },
+            replaceChildren: (...nodes: any[]) => {
+              for (const c of el.children) c.parent = null;
+              el.children = [];
+              for (const n of nodes) el.appendChild(n);
+            },
+            remove: () => {
+              if (!el.parent) return;
+              el.parent.children = el.parent.children.filter((x: any) => x !== el);
+              el.parent = null;
+            },
+            querySelector: (sel: string) => el.querySelectorAll(sel)[0] ?? null,
+            querySelectorAll: (sel: string) => {
+              const out: any[] = [];
+              const parts = sel.split(",").map((s) => s.trim());
+              const visit = (cur: any) => {
+                for (const ch of cur.children) {
+                  for (const s of parts) {
+                    const attrMatch = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(s);
+                    if (attrMatch) {
+                      const val = ch.attrs.get(attrMatch[1]);
+                      if (
+                        val !== undefined &&
+                        (attrMatch[2] === undefined || val === attrMatch[2])
+                      ) {
+                        out.push(ch);
+                        break;
+                      }
+                    } else if (s.startsWith("#") && ch.id === s.slice(1)) {
+                      out.push(ch);
+                      break;
+                    } else if (ch.tagName === s.toUpperCase()) {
+                      out.push(ch);
+                      break;
+                    }
+                  }
+                  visit(ch);
+                }
+              };
+              visit(el);
+              return out;
+            },
+            ...extra,
+          };
+          return el;
+        };
+
+        const root = makeEl("html");
+        const head = makeEl("head");
+        const body = makeEl("body");
+        root.appendChild(head);
+        root.appendChild(body);
+
+        const row1 = makeEl("ytmusic-responsive-list-item-renderer", {
+          data: { playlistItemData: { videoId: "dQw4w9WgXcQ" } },
+        });
+        body.appendChild(row1);
+
+        const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+        const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+
+        const handlers = new Map<string, (e: any) => Promise<unknown>>();
+        const handle = setupListenTogether({
+          listenTogetherApi: {
+            handleMessage: (ch: string, fn: any) => handlers.set(ch, fn),
+            postMessage: vi.fn(),
+          } as any,
+          ytmStore: {
+            getState: () => ({ player: { adPlaying: false } }),
+            subscribe: () => () => {},
+          } as any,
+          ytmPlayerController: {
+            nextVideo: vi.fn(),
+            previousVideo: vi.fn(),
+            playerApi: {
+              addEventListener: vi.fn(),
+              removeEventListener: vi.fn(),
+              loadVideoById: vi.fn(),
+              playVideo: vi.fn(),
+              pauseVideo: vi.fn(),
+              seekTo: vi.fn(),
+              getPlayerResponse: () => ({ videoDetails: { videoId: "dQw4w9WgXcQ" } }),
+            },
+          } as any,
+          windowObj: {
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            location: { href: "https://music.youtube.com/" },
+          } as any,
+          documentObj: {
+            head,
+            body,
+            createElement: (tag: string) => makeEl(tag),
+            createElementNS: (_ns: string, tag: string) => makeEl(tag),
+            querySelector: (sel: string) => root.querySelector(sel),
+            querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+          } as any,
+          timers: {
+            setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+            clearTimeout: (id) => globalThis.clearTimeout(id),
+          },
+        });
+
+        await handlers.get("setSessionLock")!({
+          detail: { args: [{ locked: true, isHost: true, canAddSongs: true }] },
+        });
+
+        expect(observeSpy).toHaveBeenCalledTimes(1);
+        const injectedBtn = row1.querySelector('[data-lt-add-btn="row"]');
+        expect(injectedBtn).not.toBeNull();
+
+        const callsBeforeOwnMutation = setTimeoutSpy.mock.calls.length;
+        // Mutation containing own button or child inside own button must be skipped (no 150ms timer)
+        const ownChild = makeEl("svg");
+        injectedBtn.appendChild(ownChild);
+        observerBox.current?.([
+          { addedNodes: [injectedBtn, ownChild] } as unknown as MutationRecord,
+        ]);
+        expect(setTimeoutSpy).toHaveBeenCalledTimes(callsBeforeOwnMutation);
+
+        // Mutation with an external row schedules a 150ms debounced sync
+        const row2 = makeEl("ytmusic-responsive-list-item-renderer", {
+          data: { playlistItemData: { videoId: "9bZkp7q19f0" } },
+        });
+        body.appendChild(row2);
+        observerBox.current?.([{ addedNodes: [row2] } as unknown as MutationRecord]);
+        expect(setTimeoutSpy.mock.calls.at(-1)?.[1]).toBe(150);
+
+        await vi.advanceTimersByTimeAsync(150);
+        expect(row2.querySelector('[data-lt-add-btn="row"]')).not.toBeNull();
+
+        // Clicking button twice clears prior 1500ms reset timer; cleanup clears remaining reset timer + disconnects observer
+        injectedBtn.click();
+        expect(injectedBtn.classList.contains("is-added")).toBe(true);
+        const firstResetClearCount = clearTimeoutSpy.mock.calls.length;
+        injectedBtn.click();
+        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(firstResetClearCount);
+
+        const clearBeforeCleanup = clearTimeoutSpy.mock.calls.length;
+        handle.cleanup();
+        expect(disconnectSpy).toHaveBeenCalledTimes(1);
+        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(clearBeforeCleanup);
+
+        // Advancing past 1500ms does not mutate or throw after cleanup
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(root.querySelectorAll("[data-lt-add-btn]")).toHaveLength(0);
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
       }
     });
   });

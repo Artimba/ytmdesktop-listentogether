@@ -16,8 +16,14 @@ export enum IntegrationManagerHook {
 }
 
 function getProperty<T, Path extends string>(obj: T, path: Path): ValueAtPath<T, Path> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return path.split(".").reduce((prev: any, curr) => prev && prev[curr], obj);
+  let current: unknown = obj;
+  for (const segment of path.split(".")) {
+    if (current === null || typeof current !== "object") {
+      return undefined as ValueAtPath<T, Path>;
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return current as ValueAtPath<T, Path>;
 }
 
 export default class IntegrationManager extends EventEmitterService<IntegrationManagerEventMap> {
@@ -25,7 +31,7 @@ export default class IntegrationManager extends EventEmitterService<IntegrationM
   static readonly DISABLE = Symbol("IntegrationManager.DISABLE");
   static readonly SETUP = Symbol("IntegrationManager.SETUP");
 
-  public static override readonly dependencies: DependencyConstructor<Service>[] = [ConfigStore/*, FlagManager*/];
+  public static override readonly dependencies: DependencyConstructor<Service>[] = [ConfigStore];
 
   private integrations: Integration[] = [];
   private enabledIntegrations: Integration[] = [];
@@ -46,12 +52,8 @@ export default class IntegrationManager extends EventEmitterService<IntegrationM
 
   public override onPostInitialized() {
     const configStore = this.getDependency(ConfigStore);
-    // const flagManager = this.getDependency(FlagManager);
 
     configStore.onDidAnyChange((newState, oldState) => this.reconcileIntegrationEnableState(newState, oldState));
-    // flagManager.on("changed", () => {
-    //   this.reconcileIntegrationEnableState();
-    // });
   }
 
   public override onTerminated() {}
@@ -96,18 +98,13 @@ export default class IntegrationManager extends EventEmitterService<IntegrationM
 
   private async reconcileIntegrationEnableState(newState?: Readonly<StoreSchema>, oldState?: Readonly<StoreSchema>) {
     const configStore = this.getDependency(ConfigStore);
-    // const flagManager = this.getDependency(FlagManager);
 
     for (const integration of this.integrations) {
-      // @ts-expect-error TODO: Fix configStore.get() here with correct type
-      let shouldBeEnabled = newState ? getProperty(newState, integration.storeEnableProperty) : configStore.get(integration.storeEnableProperty);
-      let disabledByFlag = false;
-      // for (const flag of integration.disableFlags) {
-      //   if (flagManager.getFlag(flag)) {
-      //     shouldBeEnabled = false;
-      //     disabledByFlag = true;
-      //   }
-      // }
+      const shouldBeEnabled = Boolean(
+        newState
+          ? getProperty(newState, integration.storeEnableProperty)
+          : configStore.get(integration.storeEnableProperty as keyof StoreSchema),
+      );
 
       if (!integration.isEnabled) {
         if (shouldBeEnabled) {
@@ -123,7 +120,7 @@ export default class IntegrationManager extends EventEmitterService<IntegrationM
       } else {
         if (!shouldBeEnabled) {
           if (this.enabledIntegrations.includes(integration)) {
-            log.info(`Disabling integration: ${integration.name}` + (disabledByFlag ? ` (flag disabled)` : ``));
+            log.info(`Disabling integration: ${integration.name}`);
 
             await integration[IntegrationManager.DISABLE]();
 

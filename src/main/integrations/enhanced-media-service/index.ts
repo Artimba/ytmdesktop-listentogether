@@ -27,7 +27,10 @@ export default class EnhancedMediaService extends Integration {
   public override disableFlags = ["disable_enhanced_media_service"];
 
   private stateCallback: ((event: PlayerState) => void) | null = null;
+  private progressCallback: ((event: { videoProgress: number; progressCapturedAtMs: number; videoId: string | null }) => void) | null = null;
   private mediaPlayer: MediaPlayer | null = null;
+  private lifecycleGeneration = 0;
+  private thumbnailGeneration = 0;
 
   private lastVideoDetailsTitle: string | null = null;
   private lastVideoDetailsAlbum: string | null = null;
@@ -45,15 +48,35 @@ export default class EnhancedMediaService extends Integration {
     super();
   }
 
-  private async maybeCreateMediaPlayer() {
+  private resetSnapshot() {
+    this.lastVideoDetailsTitle = null;
+    this.lastVideoDetailsAlbum = null;
+    this.lastVideoDetailsAuthor = null;
+    this.lastVideoDetailsId = null;
+    this.lastTrackState = null;
+    this.lastThumbnail = null;
+    this.lastDurationSeconds = null;
+    this.lastVideoProgress = null;
+    this.lastVolume = null;
+    this.lastShuffleEnabled = null;
+    this.lastRepeatMode = null;
+  }
+
+  private async maybeCreateMediaPlayer(generation: number) {
     if (!this.mediaPlayer) {
+      let MediaPlayerClass: typeof MediaPlayer;
       try {
-        const { MediaPlayer } = await import("xosms");
-        this.mediaPlayer = new MediaPlayer("ytmdesktop", "YTMDesktop");
+        ({ MediaPlayer: MediaPlayerClass } = await import("xosms"));
       } catch {
         // Ignore missing native xosms binding
         return;
       }
+
+      if (generation !== this.lifecycleGeneration || !this.isEnabled) {
+        return;
+      }
+
+      this.mediaPlayer = new MediaPlayerClass("ytmdesktop", "YTMDesktop");
 
       this.mediaPlayer.setButtonPressedCallback(button => {
         const remoteControlApi = this.getService(ProtectedAPIManager).createOrGetAPI("RemoteControl");
@@ -172,11 +195,20 @@ export default class EnhancedMediaService extends Integration {
       const thumbnail = getHighestResThumbnail(state.videoDetails.thumbnails);
       if (thumbnail !== null && thumbnail !== this.lastThumbnail) {
         this.lastThumbnail = thumbnail;
+        const thumbGen = ++this.thumbnailGeneration;
+        const lifecycleGen = this.lifecycleGeneration;
 
-        const { MediaPlayerThumbnail } = await import("xosms");
-        this.mediaPlayer.thumbnail = await MediaPlayerThumbnail.create("uri", thumbnail);
-
-        needUpdate = true;
+        try {
+          const { MediaPlayerThumbnail } = await import("xosms");
+          const createdThumbnail = await MediaPlayerThumbnail.create("uri", thumbnail);
+          if (thumbGen !== this.thumbnailGeneration || lifecycleGen !== this.lifecycleGeneration || !this.isEnabled || !this.mediaPlayer) {
+            return;
+          }
+          this.mediaPlayer.thumbnail = createdThumbnail;
+          needUpdate = true;
+        } catch {
+          // Ignore failed thumbnail creation
+        }
       }
 
       if (state.videoDetails.album !== this.lastVideoDetailsAlbum) {
@@ -240,6 +272,15 @@ export default class EnhancedMediaService extends Integration {
     }
   }
 
+  private playerProgressChanged({ videoProgress, videoId }: { videoProgress: number; progressCapturedAtMs: number; videoId: string | null }) {
+    if (!this.isEnabled || !this.mediaPlayer) return;
+    if (videoId !== null && this.lastVideoDetailsId !== null && videoId !== this.lastVideoDetailsId) return;
+    if (this.lastDurationSeconds === null || videoProgress === this.lastVideoProgress) return;
+
+    this.lastVideoProgress = videoProgress;
+    this.mediaPlayer.setTimeline(this.lastDurationSeconds, Math.max(0, Math.min(videoProgress, this.lastDurationSeconds)));
+  }
+
   public onSetup() {
     if (this.getService(ConfigStore).get("integrations.enhancedMediaServiceEnabled")) {
       appendDisableFeatureSwitch("MediaSessionService");
@@ -247,23 +288,39 @@ export default class EnhancedMediaService extends Integration {
   }
 
   public async onEnabled(): Promise<void> {
-    await this.maybeCreateMediaPlayer();
+    const generation = ++this.lifecycleGeneration;
+    await this.maybeCreateMediaPlayer(generation);
+    if (generation !== this.lifecycleGeneration || !this.isEnabled) {
+      return;
+    }
 
     this.mediaPlayer?.activate();
     //this.mediaPlayer.mediaType = MediaPlayerMediaType.Music;
     this.stateCallback = event => {
-      this.playerStateChanged(event);
+      void this.playerStateChanged(event);
+    };
+    this.progressCallback = event => {
+      this.playerProgressChanged(event);
     };
 
     const playerStateStore = this.getService(PlayerStateStore);
     playerStateStore.on("state-changed", this.stateCallback);
+    playerStateStore.on("progress-changed", this.progressCallback);
   }
 
   public onDisabled(): void {
+    this.lifecycleGeneration++;
+    this.thumbnailGeneration++;
     this.mediaPlayer?.deactivate();
+    const playerStateStore = this.getService(PlayerStateStore);
     if (this.stateCallback) {
-      const playerStateStore = this.getService(PlayerStateStore);
       playerStateStore.off("state-changed", this.stateCallback);
+      this.stateCallback = null;
     }
+    if (this.progressCallback) {
+      playerStateStore.off("progress-changed", this.progressCallback);
+      this.progressCallback = null;
+    }
+    this.resetSnapshot();
   }
 }

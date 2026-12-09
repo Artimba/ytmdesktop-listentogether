@@ -2,11 +2,12 @@ import type {
   ListenTogetherActionResult,
   ListenTogetherCommand,
 } from "~shared/listentogether/ipc";
-import type { Role } from "~shared/listentogether/protocol";
-
-const INVITE_URL_PREFIX = "ytmd://listen/v1/";
-const COMPACT_INVITE_URL_PREFIX = "ytmd://l/";
-const PASSCODE_RE = /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/;
+import {
+  CROCKFORD_PASSCODE_RE,
+  INVITE_URL_COMPACT_PREFIX,
+  INVITE_URL_PREFIX,
+  type Role,
+} from "~shared/listentogether/protocol";
 
 export async function dispatchCommand(
   command: ListenTogetherCommand,
@@ -43,7 +44,7 @@ export function closeListenTogetherPanel(): void {
 
 export function normalizePasscodeInput(raw: string): string | null {
   const normalized = raw.replace(/[\s-]+/g, "").toUpperCase();
-  if (!PASSCODE_RE.test(normalized)) {
+  if (!CROCKFORD_PASSCODE_RE.test(normalized)) {
     return null;
   }
   return normalized;
@@ -61,7 +62,7 @@ export function isInviteUrlInput(raw: string): boolean {
   const trimmed = raw.trim();
   return (
     trimmed.startsWith(INVITE_URL_PREFIX) ||
-    trimmed.startsWith(COMPACT_INVITE_URL_PREFIX)
+    trimmed.startsWith(INVITE_URL_COMPACT_PREFIX)
   );
 }
 
@@ -84,8 +85,15 @@ export function formatEndpoint(ip: string, port: number): string {
   return `${ip}:${port}`;
 }
 
-export function formatDuration(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
+export function formatDuration(seconds?: number): string {
+  if (
+    typeof seconds !== "number" ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0
+  ) {
+    return "0:00";
+  }
+  const safe = Math.floor(seconds);
   const hours = Math.floor(safe / 3600);
   const mins = Math.floor((safe % 3600) / 60);
   const secs = safe % 60;
@@ -93,6 +101,16 @@ export function formatDuration(seconds: number): string {
     return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   }
   return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+export function trackThumbSrc(track: {
+  videoId: string;
+  thumbnailUrl?: string | null;
+}): string {
+  if (track.thumbnailUrl && track.thumbnailUrl.trim()) {
+    return track.thumbnailUrl;
+  }
+  return `https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg`;
 }
 
 export function roleLabel(role: Role): string {

@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
 import rateLimit from "@fastify/rate-limit";
@@ -16,6 +17,7 @@ export interface RelayServerOptions extends BlindRelayOptions {
   port?: number;
   host?: string;
   trustProxy?: boolean;
+  trustedProxyHops?: number;
   rateLimitMax?: number;
   rateLimitWindowMs?: number;
   maxPayloadBytes?: number;
@@ -50,14 +52,51 @@ function parseEnvNumber(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function extractClientIp(req: IncomingMessage, trustProxy: boolean): string {
-  if (trustProxy) {
+function isValidListenInviteUrl(rawUrl: string): boolean {
+  if (
+    typeof rawUrl !== "string" ||
+    rawUrl.length === 0 ||
+    rawUrl.length > 2048
+  ) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "ytmd:") {
+    return false;
+  }
+  const action = parsed.hostname.toLowerCase();
+  if (action === "listen") {
+    return parsed.pathname.startsWith("/v1/") && parsed.pathname.length > 4;
+  }
+  if (action === "l") {
+    return parsed.pathname.startsWith("/") && parsed.pathname.length > 1;
+  }
+  return false;
+}
+
+function extractClientIp(
+  req: IncomingMessage,
+  trustedProxyHops: number,
+): string {
+  if (trustedProxyHops > 0) {
     const rawXff = req.headers["x-forwarded-for"];
-    const xff = Array.isArray(rawXff) ? rawXff[0] : rawXff;
+    const xff = Array.isArray(rawXff) ? rawXff.join(",") : rawXff;
     if (typeof xff === "string" && xff.trim().length > 0) {
-      const firstHop = xff.split(",")[0]?.trim();
-      if (firstHop) {
-        return firstHop;
+      const hops = xff
+        .split(",")
+        .map((hop) => hop.trim())
+        .filter((hop) => isIP(hop) !== 0);
+      if (hops.length > 0) {
+        const idx = Math.max(0, hops.length - trustedProxyHops);
+        const selected = hops[idx];
+        if (selected) {
+          return selected;
+        }
       }
     }
   }
@@ -110,6 +149,15 @@ export async function createRelayServer(
 ): Promise<RelayServerInstance> {
   const trustProxy =
     options.trustProxy ?? parseTrustProxyEnv(process.env.TRUST_PROXY);
+  const rawTrustedProxyHops =
+    options.trustedProxyHops ??
+    parseEnvNumber(process.env.TRUSTED_PROXY_HOPS, 1);
+  const trustedProxyHops =
+    trustProxy &&
+    Number.isInteger(rawTrustedProxyHops) &&
+    rawTrustedProxyHops > 0
+      ? rawTrustedProxyHops
+      : 0;
   const port = options.port ?? parseEnvNumber(process.env.PORT, DEFAULT_PORT);
   const host = options.host ?? process.env.HOST ?? DEFAULT_HOST;
   const rateLimitMax =
@@ -120,7 +168,10 @@ export async function createRelayServer(
   const maxPayload = options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
 
   const fastify = Fastify({
-    trustProxy,
+    trustProxy:
+      trustedProxyHops > 0
+        ? (_address: string, hop: number) => hop < trustedProxyHops
+        : false,
     logController: new LogController({
       disableRequestLogging: true,
     }),
@@ -168,19 +219,19 @@ export async function createRelayServer(
     const body = (req.body ?? {}) as { inviteUrl?: unknown };
     const inviteUrl =
       typeof body.inviteUrl === "string" ? body.inviteUrl.trim() : "";
-    if (
-      !inviteUrl ||
-      inviteUrl.length > 2048 ||
-      !inviteUrl.startsWith("ytmd://listen/")
-    ) {
+    if (!isValidListenInviteUrl(inviteUrl)) {
       return reply.code(400).send({ error: "Invalid inviteUrl" });
     }
-    const { code, expiresAtMs } = relay.createShortInvite(inviteUrl);
-    return {
-      code,
-      shortUrl: `ytmd://join/${code}`,
-      expiresAtMs,
-    };
+    try {
+      const { code, expiresAtMs } = relay.createShortInvite(inviteUrl);
+      return {
+        code,
+        shortUrl: `ytmd://join/${code}`,
+        expiresAtMs,
+      };
+    } catch {
+      return reply.code(503).send({ error: "Short invite capacity reached" });
+    }
   });
 
   fastify.get("/invites/:code", async (req, reply) => {
@@ -268,7 +319,7 @@ export async function createRelayServer(
       return;
     }
 
-    const clientIp = extractClientIp(req, trustProxy);
+    const clientIp = extractClientIp(req, trustedProxyHops);
     if (!upgradeRateLimiter.consume(clientIp)) {
       relayLogger.warn(
         {

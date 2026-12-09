@@ -44,6 +44,7 @@ export default class DiscordClient extends EventEmitter {
   private connectionPromise: Promise<void> | null = null;
   private ipcClient = new IPCClient();
   private connected = false;
+  private destroyed = false;
 
   constructor(clientId: string) {
     super();
@@ -52,6 +53,9 @@ export default class DiscordClient extends EventEmitter {
   }
 
   public connect() {
+    if (this.destroyed) {
+      return Promise.reject(new Error("DiscordClient destroyed"));
+    }
     if (this.connectionPromise) return this.connectionPromise;
     this.ipcClient.removeAllListeners();
 
@@ -60,7 +64,7 @@ export default class DiscordClient extends EventEmitter {
     this.connectionPromise = new Promise(async (resolve, reject) => {
       log.debug("dipc: initiated connection loop over 10 ids");
       let id = 0;
-      while (id < 10) {
+      while (id < 10 && !this.destroyed) {
         try {
           await new Promise<void>((ipcResolve, ipcReject) => {
             const ipcPath = getIPCPath(id);
@@ -81,6 +85,12 @@ export default class DiscordClient extends EventEmitter {
             this.ipcClient.connect(getIPCPath(id));
           });
 
+          if (this.destroyed) {
+            this.connectionPromise = null;
+            reject(new Error("DiscordClient destroyed"));
+            return;
+          }
+
           this.connected = true;
           this.ipcClient.send(
             {
@@ -93,7 +103,9 @@ export default class DiscordClient extends EventEmitter {
 
           this.ipcClient.on("close", () => {
             this.connected = false;
-            this.emit("close");
+            if (!this.destroyed) {
+              this.emit("close");
+            }
           });
           this.ipcClient.on("data", (op: OPCode, json: unknown) => {
             switch (op) {
@@ -113,6 +125,11 @@ export default class DiscordClient extends EventEmitter {
 
           return;
         } catch {
+          if (this.destroyed) {
+            this.connectionPromise = null;
+            reject(new Error("DiscordClient destroyed"));
+            return;
+          }
           id++;
         }
       }
@@ -134,7 +151,9 @@ export default class DiscordClient extends EventEmitter {
   }
 
   public destroy() {
+    this.destroyed = true;
     this.connected = false;
+    this.connectionPromise = null;
     this.removeAllListeners();
     this.ipcClient.destroy();
   }

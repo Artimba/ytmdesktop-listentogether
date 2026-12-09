@@ -25,13 +25,40 @@ contextBridge.exposeInMainWorld("ytmd", {
     getState: async () => {
       return await ipcRenderer.invoke("playerStateStore:getState");
     },
-    handleStateChanged: (callback: (state: unknown) => void) =>
-      ipcRenderer.on(
-        "playerStateStore:stateChanged",
-        (event: Electron.IpcRendererEvent, state: unknown) => {
-          callback(state);
+    handleStateChanged: (callback: (state: unknown) => void) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        state: unknown,
+      ) => {
+        callback(state);
+      };
+      ipcRenderer.on("playerStateStore:stateChanged", listener);
+      return () => {
+        ipcRenderer.off("playerStateStore:stateChanged", listener);
+      };
+    },
+    handleProgressChanged: (
+      callback: (payload: {
+        videoProgress: number;
+        progressCapturedAtMs: number;
+        videoId: string | null;
+      }) => void,
+    ) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        payload: {
+          videoProgress: number;
+          progressCapturedAtMs: number;
+          videoId: string | null;
         },
-      ),
+      ) => {
+        callback(payload);
+      };
+      ipcRenderer.on("playerStateStore:progressChanged", listener);
+      return () => {
+        ipcRenderer.off("playerStateStore:progressChanged", listener);
+      };
+    },
   },
   executeCommandInYTMView: (command: string, ...args: unknown[]) => {
     ipcRenderer.send("remoteControl:execute", command, ...args);

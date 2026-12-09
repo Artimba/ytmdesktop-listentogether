@@ -5,9 +5,11 @@ import type {
   ListenTogetherLanRoomUI,
   ListenTogetherUIState,
 } from "~shared/listentogether/ipc";
+import { CROCKFORD_PASSCODE_RE } from "~shared/listentogether/protocol";
 import {
   closeListenTogetherPanel,
   dispatchCommand,
+  formatDuration,
   formatEndpoint,
   formatPasscodeDisplay,
   isInviteUrlInput,
@@ -22,10 +24,15 @@ const nameInput = ref(props.state.displayName);
 const nameError = ref<string | null>(null);
 const nameInputEl = ref<HTMLInputElement | null>(null);
 const persistentRoomName = ref(props.state.persistentRoomName);
+const persistentRoomNameEl = ref<HTMLInputElement | null>(null);
+const createError = ref<string | null>(null);
 
 const joinInput = ref("");
 const joinError = ref<string | null>(null);
 const joinInputEl = ref<HTMLInputElement | null>(null);
+
+const friendError = ref<string | null>(null);
+const confirmRemoveFriendPubKey = ref<string | null>(null);
 
 const selectedLanRoom = ref<ListenTogetherLanRoomUI | null>(null);
 const advancedOpen = ref(false);
@@ -116,14 +123,6 @@ async function handleRefreshFriends() {
   }
 }
 
-function formatDuration(sec?: number): string {
-  if (typeof sec !== "number" || !Number.isFinite(sec) || sec < 0) return "0:00";
-  const s = Math.floor(sec);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${r.toString().padStart(2, "0")}`;
-}
-
 function friendProgressPct(pos?: number, dur?: number): number {
   if (!dur || dur <= 0 || typeof pos !== "number") return 0;
   return Math.max(0, Math.min(100, (pos / dur) * 100));
@@ -140,6 +139,27 @@ watch(
   (next) => {
     if (document.activeElement !== nameInputEl.value) {
       nameInput.value = next;
+    }
+  },
+);
+
+watch(
+  () => props.state.persistentRoomName,
+  (next) => {
+    if (document.activeElement !== persistentRoomNameEl.value) {
+      persistentRoomName.value = next;
+    }
+  },
+);
+
+watch(
+  () => props.state.friends,
+  (friends) => {
+    if (
+      confirmRemoveFriendPubKey.value &&
+      !friends.some((f) => f.pubKeyB64 === confirmRemoveFriendPubKey.value)
+    ) {
+      confirmRemoveFriendPubKey.value = null;
     }
   },
 );
@@ -184,25 +204,71 @@ async function handleNameBlur() {
   }
 }
 
+async function handleRoomNameBlur() {
+  if (persistentRoomName.value !== props.state.persistentRoomName) {
+    await dispatchCommand({
+      type: "setPersistentRoom",
+      enabled: props.state.persistentRoomEnabled,
+      roomName: persistentRoomName.value,
+    });
+  }
+}
+
 async function handleCreateRoom() {
   const cleanName = validateDisplayName();
   if (!cleanName) return;
+  createError.value = null;
   busyAction.value = "create";
   try {
-    await dispatchCommand({
-      type: "setPersistentRoom",
-      enabled: true,
-      roomName: persistentRoomName.value,
-    });
+    if (persistentRoomName.value !== props.state.persistentRoomName) {
+      await dispatchCommand({
+        type: "setPersistentRoom",
+        enabled: props.state.persistentRoomEnabled,
+        roomName: persistentRoomName.value,
+      });
+    }
     const res = await dispatchCommand({
       type: "createRoom",
       displayName: cleanName,
     });
     if (!res.ok) {
-      joinError.value = res.error;
+      createError.value = res.error;
     }
   } finally {
     busyAction.value = null;
+  }
+}
+
+async function handleJoinFriend(pubKeyB64: string) {
+  const cleanName = validateDisplayName();
+  if (!cleanName) return;
+  friendError.value = null;
+  busyAction.value = "join";
+  try {
+    if (cleanName !== props.state.displayName) {
+      await dispatchCommand({ type: "setDisplayName", displayName: cleanName });
+    }
+    const res = await dispatchCommand({
+      type: "joinFriend",
+      pubKeyB64,
+    });
+    if (!res.ok) {
+      friendError.value = res.error;
+    }
+  } finally {
+    busyAction.value = null;
+  }
+}
+
+async function handleConfirmRemoveFriend(pubKeyB64: string) {
+  confirmRemoveFriendPubKey.value = null;
+  friendError.value = null;
+  const res = await dispatchCommand({
+    type: "removeFriend",
+    pubKeyB64,
+  });
+  if (!res.ok) {
+    friendError.value = res.error;
   }
 }
 
@@ -222,10 +288,7 @@ function handleJoinInput(event: Event) {
     !trimmed.includes("/")
   ) {
     const stripped = trimmed.replace(/[\s-]+/g, "").toUpperCase();
-    if (
-      stripped.length === 8 &&
-      /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/.test(stripped)
-    ) {
+    if (stripped.length === 8 && CROCKFORD_PASSCODE_RE.test(stripped)) {
       joinInput.value = formatPasscodeDisplay(stripped);
       return;
     }
@@ -390,18 +453,14 @@ function handleDismissError() {
 
       <section class="lt-card lt-create-card">
         <input
+          ref="persistentRoomNameEl"
           v-model="persistentRoomName"
           type="text"
           class="lt-input"
           maxlength="48"
           placeholder="Room name (e.g. Chill Room)"
-          @blur="
-            dispatchCommand({
-              type: 'setPersistentRoom',
-              enabled: true,
-              roomName: persistentRoomName,
-            })
-          "
+          @input="createError = null"
+          @blur="handleRoomNameBlur"
         />
         <button
           type="button"
@@ -411,6 +470,7 @@ function handleDismissError() {
         >
           {{ busyAction === "create" ? "Creating…" : "Create Room" }}
         </button>
+        <p v-if="createError" class="lt-error-text">{{ createError }}</p>
       </section>
 
       <section
@@ -507,12 +567,7 @@ function handleDismissError() {
                   type="button"
                   class="lt-btn lt-btn-sm lt-btn-primary lt-friend-join-pill"
                   :disabled="busyAction !== null"
-                  @click="
-                    dispatchCommand({
-                      type: 'joinFriend',
-                      pubKeyB64: bucket.leadFriend.pubKeyB64,
-                    })
-                  "
+                  @click="handleJoinFriend(bucket.leadFriend.pubKeyB64)"
                 >
                   Join
                 </button>
@@ -527,16 +582,32 @@ function handleDismissError() {
                   <span class="lt-friend-group-member-name">
                     {{ friend.displayName }}
                   </span>
+                  <div
+                    v-if="confirmRemoveFriendPubKey === friend.pubKeyB64"
+                    class="lt-friend-remove-confirm"
+                  >
+                    <button
+                      type="button"
+                      class="lt-btn lt-btn-sm lt-btn-danger-outline"
+                      title="Confirm remove friend"
+                      @click="handleConfirmRemoveFriend(friend.pubKeyB64)"
+                    >
+                      Remove
+                    </button>
+                    <button
+                      type="button"
+                      class="lt-btn lt-btn-sm"
+                      @click="confirmRemoveFriendPubKey = null"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                   <button
+                    v-else
                     type="button"
                     class="lt-icon-btn lt-friend-remove-btn"
                     title="Remove friend"
-                    @click="
-                      dispatchCommand({
-                        type: 'removeFriend',
-                        pubKeyB64: friend.pubKeyB64,
-                      })
-                    "
+                    @click="confirmRemoveFriendPubKey = friend.pubKeyB64"
                   >
                     <span class="material-symbols-outlined">close</span>
                   </button>
@@ -633,26 +704,37 @@ function handleDismissError() {
                   type="button"
                   class="lt-btn lt-btn-sm lt-btn-primary lt-friend-join-pill"
                   :disabled="busyAction !== null"
-                  @click="
-                    dispatchCommand({
-                      type: 'joinFriend',
-                      pubKeyB64: bucket.friend.pubKeyB64,
-                    })
-                  "
+                  @click="handleJoinFriend(bucket.friend.pubKeyB64)"
                 >
                   Join
                 </button>
 
+                <div
+                  v-if="confirmRemoveFriendPubKey === bucket.friend.pubKeyB64"
+                  class="lt-friend-remove-confirm"
+                >
+                  <button
+                    type="button"
+                    class="lt-btn lt-btn-sm lt-btn-danger-outline"
+                    title="Confirm remove friend"
+                    @click="handleConfirmRemoveFriend(bucket.friend.pubKeyB64)"
+                  >
+                    Remove
+                  </button>
+                  <button
+                    type="button"
+                    class="lt-btn lt-btn-sm"
+                    @click="confirmRemoveFriendPubKey = null"
+                  >
+                    Cancel
+                  </button>
+                </div>
                 <button
+                  v-else
                   type="button"
                   class="lt-icon-btn lt-friend-remove-btn"
                   title="Remove friend"
-                  @click="
-                    dispatchCommand({
-                      type: 'removeFriend',
-                      pubKeyB64: bucket.friend.pubKeyB64,
-                    })
-                  "
+                  @click="confirmRemoveFriendPubKey = bucket.friend.pubKeyB64"
                 >
                   <span class="material-symbols-outlined">close</span>
                 </button>
@@ -703,6 +785,7 @@ function handleDismissError() {
         >
           No friends yet
         </div>
+        <p v-if="friendError" class="lt-error-text">{{ friendError }}</p>
       </section>
 
       <section
@@ -1049,6 +1132,13 @@ function handleDismissError() {
   flex-shrink: 0;
 }
 
+.lt-friend-remove-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .lt-friend-now-playing {
   display: flex;
   flex-direction: column;
@@ -1092,19 +1182,6 @@ function handleDismissError() {
   transition: width 0.2s linear;
 }
 
-.lt-spin {
-  animation: lt-spin-anim 0.75s linear infinite;
-}
-
-@keyframes lt-spin-anim {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .lt-accept-btn {
   color: #81c784;
 }
@@ -1112,21 +1189,6 @@ function handleDismissError() {
 .lt-muted-empty {
   font-size: 12px;
   color: #777777;
-}
-
-.lt-saved-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-
-.lt-saved-owner {
-  font-size: 11px;
-  color: #888888;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .lt-persist-row {

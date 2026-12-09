@@ -8,28 +8,58 @@ import { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RepeatMode, VideoState } from "~shared/playerstatestore/types";
 
-const { mockSafeStorage, mockIpcOnce, mockIpcRemoveListener } = vi.hoisted(
-  () => ({
-    mockSafeStorage: {
-      encryptStringAsync: vi.fn(async (s: string) => Buffer.from(s, "utf8")),
-      decryptStringAsync: vi.fn(async (b: Buffer) => ({
-        result: b.toString("utf8"),
-      })),
-    },
-    mockIpcOnce: vi.fn(),
-    mockIpcRemoveListener: vi.fn(),
-  }),
-);
-
-vi.mock("electron", () => ({
-  app: { isPackaged: false, getPath: vi.fn(() => os.tmpdir()) },
-  BrowserWindow: class MockBrowserWindow {},
-  safeStorage: mockSafeStorage,
-  ipcMain: {
-    once: mockIpcOnce,
-    removeListener: mockIpcRemoveListener,
+const {
+  mockSafeStorage,
+  mockIpcOnce,
+  mockIpcRemoveListener,
+  mockIpcHandle,
+  mockIpcRemoveHandler,
+  mockBrowserWindowCalls,
+} = vi.hoisted(() => ({
+  mockSafeStorage: {
+    encryptStringAsync: vi.fn(async (s: string) => Buffer.from(s, "utf8")),
+    decryptStringAsync: vi.fn(async (b: Buffer) => ({
+      result: b.toString("utf8"),
+    })),
   },
+  mockIpcOnce: vi.fn(),
+  mockIpcRemoveListener: vi.fn(),
+  mockIpcHandle: vi.fn(),
+  mockIpcRemoveHandler: vi.fn(),
+  mockBrowserWindowCalls: [] as Array<{ options: any; instance: any }>,
 }));
+
+vi.mock("electron", () => {
+  class MockBrowserWindow {
+    public readonly webContents = {
+      mainFrame: { id: "auth-main-frame" },
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
+      openDevTools: vi.fn(),
+    };
+    public isDestroyed = vi.fn(() => false);
+    public loadURL = vi.fn();
+    public show = vi.fn();
+    public flashFrame = vi.fn();
+    public once = vi.fn();
+    public removeAllListeners = vi.fn();
+    public close = vi.fn();
+    constructor(options: any) {
+      mockBrowserWindowCalls.push({ options, instance: this });
+    }
+  }
+  return {
+    app: { isPackaged: false, getPath: vi.fn(() => os.tmpdir()) },
+    BrowserWindow: MockBrowserWindow,
+    safeStorage: mockSafeStorage,
+    ipcMain: {
+      once: mockIpcOnce,
+      removeListener: mockIpcRemoveListener,
+      handle: mockIpcHandle,
+      removeHandler: mockIpcRemoveHandler,
+    },
+  };
+});
 
 vi.mock("electron-log", () => ({
   default: {
@@ -56,9 +86,11 @@ import { Constructor } from "~shared/types";
 describe("CompanionServerAPIv1 & Discord IPC", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockBrowserWindowCalls.length = 0;
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -277,6 +309,191 @@ describe("CompanionServerAPIv1 & Discord IPC", () => {
       playerEmitter.emit("state-changed", playerStateStore.getState());
       playerEmitter.emit("playlist-created", { id: "PL2", title: "New" });
       playerEmitter.emit("playlist-deleted", "PL2");
+    } finally {
+      await fastify.close();
+    }
+  });
+
+  it("blocks missing/invalid Authorization header on /state, /playlists, /command and blocks CLI-flag injection on /auth/request", async () => {
+    vi.stubGlobal("ALL_WINDOWS_VITE_DEV_SERVER_URL", "http://localhost:5173");
+
+    let storedTokens = "";
+    const configStore = {
+      get: vi.fn(() => storedTokens),
+      set: vi.fn((_k: string, val: string) => {
+        storedTokens = val;
+      }),
+    } as unknown as ConfigStore;
+
+    await createAuthTokenAsync(configStore, "legit-app", "1.0.0", "LegitApp");
+
+    const mem = new Map<string, any>([
+      ["companionServerAuthWindowEnabled", true],
+    ]);
+    const memoryStore = {
+      get: vi.fn((k: string) => mem.get(k)),
+      set: vi.fn((k: string, v: any) => mem.set(k, v)),
+    };
+
+    const playerEmitter = new EventEmitter();
+    const playerStateStore = Object.assign(playerEmitter, {
+      getState: vi.fn(() => ({
+        trackState: VideoState.Playing,
+        videoProgress: 10,
+        volume: 50,
+        muted: false,
+        adPlaying: false,
+        hasFullMetadata: true,
+        playlistId: null,
+        videoDetails: null,
+        queue: null,
+      })),
+    });
+
+    const postMessage = vi.fn();
+    const invokeMessage = vi.fn(async () => [[]]);
+    const createOrGetAPI = vi.fn(() => ({ postMessage, invokeMessage }));
+    const protectedApiManager = { createOrGetAPI };
+
+    const fastify = Fastify().withTypeProvider<TypeBoxTypeProvider>();
+    await fastify.register(FastifyIO, {
+      transports: ["websocket"],
+      allowUpgrades: false,
+    });
+    await fastify.register(CompanionServerAPIv1, {
+      prefix: "/api/v1",
+      getService: <T extends Service>(svc: Constructor<T>) => {
+        const serviceClass: unknown = svc;
+        if (serviceClass === ConfigStore) return configStore as unknown as T;
+        if (serviceClass === MemoryStore) return memoryStore as unknown as T;
+        if (serviceClass === PlayerStateStore) return playerStateStore as unknown as T;
+        if (serviceClass === ProtectedAPIManager)
+          return protectedApiManager as unknown as T;
+        return null as unknown as T;
+      },
+    });
+
+    try {
+      // 1. Missing-Header / Invalid-Header Bypass attempts
+      const authHeaderVariants: Array<Record<string, string> | undefined> = [
+        undefined,
+        { authorization: "" },
+        { authorization: "forged-token-12345" },
+      ];
+
+      for (const headers of authHeaderVariants) {
+        const cmdRes = await fastify.inject({
+          method: "POST",
+          url: "/api/v1/command",
+          ...(headers ? { headers } : {}),
+          payload: { command: "playPause" },
+        });
+        expect(cmdRes.statusCode).toBe(401);
+
+        const stateRes = await fastify.inject({
+          method: "GET",
+          url: "/api/v1/state",
+          ...(headers ? { headers } : {}),
+        });
+        expect(stateRes.statusCode).toBe(401);
+
+        const plRes = await fastify.inject({
+          method: "GET",
+          url: "/api/v1/playlists",
+          ...(headers ? { headers } : {}),
+        });
+        expect(plRes.statusCode).toBe(401);
+      }
+
+      // Crucial: RemoteControl / sendCommand / playerStateStore.getState must NEVER be invoked on 401
+      expect(createOrGetAPI).not.toHaveBeenCalled();
+      expect(postMessage).not.toHaveBeenCalled();
+      expect(invokeMessage).not.toHaveBeenCalled();
+      expect(playerStateStore.getState).not.toHaveBeenCalled();
+
+      // 2. CLI-Flag Injection via appName on /auth/requestcode -> /auth/request
+      const evilAppName = "--gpu-launcher=calc";
+      const codeRes = await fastify.inject({
+        method: "POST",
+        url: "/api/v1/auth/requestcode",
+        payload: {
+          appId: "evil-app",
+          appVersion: "1.0.0",
+          appName: evilAppName,
+        },
+      });
+      expect(codeRes.statusCode).toBe(200);
+      const { code } = codeRes.json();
+
+      const ipcHandlers = new Map<string, (event: any) => any>();
+      const ipcOnceHandlers = new Map<string, (...args: any[]) => void>();
+      mockIpcHandle.mockImplementation((ch: string, fn: any) => {
+        ipcHandlers.set(ch, fn);
+      });
+      mockIpcOnce.mockImplementation((ch: string, fn: any) => {
+        ipcOnceHandlers.set(ch, fn);
+      });
+
+      const authReqPromise = fastify.inject({
+        method: "POST",
+        url: "/api/v1/auth/request",
+        payload: { appId: "evil-app", code },
+      });
+
+      await vi.waitFor(() => {
+        expect(mockBrowserWindowCalls.length).toBe(1);
+        expect(ipcHandlers.size).toBe(1);
+      });
+
+      const { options: bwOptions, instance: bwInstance } =
+        mockBrowserWindowCalls[0]!;
+      const additionalArgs: string[] = bwOptions.webPreferences.additionalArguments;
+      expect(additionalArgs).toHaveLength(1);
+      const requestId = additionalArgs[0]!;
+      expect(additionalArgs).not.toContain(evilAppName);
+      expect(additionalArgs.some((arg) => arg.startsWith("--"))).toBe(false);
+      expect(bwOptions.webPreferences.sandbox).toBe(true);
+      expect(bwOptions.webPreferences.contextIsolation).toBe(true);
+
+      // companionAuthorization:init:${requestId} rejects unauthorized senders & subframes
+      const initChannel = `companionAuthorization:init:${requestId}`;
+      const initHandler = ipcHandlers.get(initChannel);
+      expect(initHandler).toBeTypeOf("function");
+
+      expect(() =>
+        initHandler!({
+          sender: { id: "attacker-webcontents" },
+          senderFrame: bwInstance.webContents.mainFrame,
+        }),
+      ).toThrow(/Unauthorized/i);
+
+      expect(() =>
+        initHandler!({
+          sender: bwInstance.webContents,
+          senderFrame: { id: "foreign-subframe" },
+        }),
+      ).toThrow(/Unauthorized/i);
+
+      // Legitimate authorizationWindow mainFrame receives appName safely over IPC
+      expect(
+        initHandler!({
+          sender: bwInstance.webContents,
+          senderFrame: bwInstance.webContents.mainFrame,
+        }),
+      ).toEqual({
+        appName: evilAppName,
+        code,
+      });
+
+      // Deny authorization cleanly
+      const resultListener = ipcOnceHandlers.get(
+        `companionAuthorization:result:${requestId}`,
+      );
+      expect(resultListener).toBeTypeOf("function");
+      resultListener!({ sender: bwInstance.webContents }, false);
+
+      const authRes = await authReqPromise;
+      expect(authRes.statusCode).toBe(403);
     } finally {
       await fastify.close();
     }

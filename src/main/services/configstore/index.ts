@@ -1,20 +1,52 @@
 import Conf from "conf";
-import { app, ipcMain } from "electron";
+import { app, ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron";
 import log from "electron-log";
 import { StoreSchema, TrayIconStyle } from "~shared/store/schema";
 import { DependencyConstructor } from "~shared/types";
 import Service from "../service";
 import AppWindowManager from "../windowmanager";
 
+const FORBIDDEN_KEY_SEGMENTS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+const YTMVIEW_READONLY_ROOTS = new Set(["state", "playback", "appearance"]);
+
+function isValidStoreKey(key: unknown): key is string {
+  if (typeof key !== "string" || key.length === 0) return false;
+  const segments = key.split(".");
+  return !segments.some(
+    (segment) => segment.length === 0 || FORBIDDEN_KEY_SEGMENTS.has(segment),
+  );
+}
+
+function isPersistentKeypairKey(key: string): boolean {
+  return (
+    key === "listenTogether.persistentHostKeypair" ||
+    key.startsWith("listenTogether.persistentHostKeypair.")
+  );
+}
+
 export default class ConfigStore extends Service {
   public static override readonly dependencies: DependencyConstructor<Service>[] =
     [AppWindowManager];
 
   private conf!: Conf<StoreSchema>;
+  private authorizedSenderIds = new Set<number>();
+  private ytmViewSenderId: number | null = null;
 
   private _initialized = false;
   public get initialized() {
     return this._initialized;
+  }
+
+  public setAuthorizedSenderIds(ids: number[]): void {
+    this.authorizedSenderIds = new Set(ids);
+  }
+
+  public setYtmViewSenderId(id: number | null): void {
+    this.ytmViewSenderId = id;
   }
 
   public override onPreInitialized() {
@@ -95,7 +127,7 @@ export default class ConfigStore extends Service {
           persistentRoomName: "",
           persistentHostKeypair: null,
           persistentRoomId: null,
-          persistentQueue: [],
+          persistentQueue: {},
           favoriteRooms: [],
           recentRooms: [],
           friends: [],
@@ -183,9 +215,16 @@ export default class ConfigStore extends Service {
           if (!store.has("listenTogether.tailcatDerpMapUrl")) {
             store.set("listenTogether.tailcatDerpMapUrl", null);
           }
+          if (Array.isArray(store.get("listenTogether.persistentQueue"))) {
+            store.set("listenTogether.persistentQueue", {});
+          }
         },
       },
     });
+
+    if (Array.isArray(this.conf.get("listenTogether.persistentQueue"))) {
+      this.conf.set("listenTogether.persistentQueue", {});
+    }
 
     if (this.conf.get("general.disableHardwareAcceleration")) {
       app.disableHardwareAcceleration();
@@ -204,19 +243,103 @@ export default class ConfigStore extends Service {
 
     const windowManager = this.getDependency(AppWindowManager);
     this.conf.onDidAnyChange((newState, oldState) => {
+      const sanitizedNewState = this.sanitizeBroadcastState(newState);
+      const sanitizedOldState = oldState
+        ? this.sanitizeBroadcastState(oldState)
+        : undefined;
       for (const window of windowManager.getWindows()) {
-        window.ipcBroadcast("configStore:stateChanged", newState, oldState);
+        window.ipcBroadcast(
+          "configStore:stateChanged",
+          sanitizedNewState,
+          sanitizedOldState,
+        );
       }
 
       this.reconcileConfig(newState, oldState);
     });
 
-    ipcMain.handle("configStore:get", (_event, key) => {
-      return this.get(key);
+    ipcMain.handle("configStore:get", (event, key) => {
+      if (!isValidStoreKey(key)) {
+        log.warn(`configStore: rejected invalid get key`);
+        throw new Error("Invalid config store key");
+      }
+      if (!this.isValidMainFrame(event)) {
+        log.warn(`configStore: rejected get '${key}' from non-main frame`);
+        throw new Error("Rejected configStore:get from non-main frame");
+      }
+      if (this.isUntrustedWebOrigin(event)) {
+        log.warn(`configStore: rejected get '${key}' from untrusted origin`);
+        throw new Error("Rejected configStore:get from untrusted origin");
+      }
+      if (isPersistentKeypairKey(key)) {
+        log.warn(`configStore: blocked renderer read of '${key}'`);
+        throw new Error("Access to persistentHostKeypair is denied");
+      }
+
+      if (this.isYtmViewSender(event)) {
+        const rootKey = key.split(".")[0];
+        if (!YTMVIEW_READONLY_ROOTS.has(rootKey)) {
+          log.warn(`configStore: blocked YTMView read of '${key}'`);
+          throw new Error(`Access to config key '${key}' is denied from YTMView`);
+        }
+        return this.get(key as keyof StoreSchema);
+      }
+
+      const senderId = event.sender?.id;
+      if (typeof senderId !== "number" || !this.authorizedSenderIds.has(senderId)) {
+        log.warn(
+          `configStore: rejected get '${key}' from unauthorized sender ${senderId ?? "unknown"}`,
+        );
+        throw new Error("Unauthorized configStore:get sender");
+      }
+
+      const value = this.get(key as keyof StoreSchema);
+      if (key === "listenTogether" && value && typeof value === "object") {
+        return {
+          ...(value as StoreSchema["listenTogether"]),
+          persistentHostKeypair: null,
+        };
+      }
+      return value;
     });
 
-    ipcMain.on("configStore:set", (_event, key, value) => {
-      return this.set(key, value);
+    ipcMain.on("configStore:set", (event, key, value) => {
+      if (!isValidStoreKey(key)) {
+        log.warn("configStore: rejected invalid set key");
+        return;
+      }
+      if (!this.isValidMainFrame(event)) {
+        log.warn(`configStore: rejected set '${key}' from non-main frame`);
+        return;
+      }
+      if (this.isUntrustedWebOrigin(event)) {
+        log.warn(`configStore: rejected set '${key}' from untrusted origin`);
+        return;
+      }
+      if (this.isYtmViewSender(event)) {
+        log.warn(`configStore: blocked write to '${key}' from YTMView`);
+        return;
+      }
+      if (
+        isPersistentKeypairKey(key) ||
+        (key === "listenTogether" &&
+          value &&
+          typeof value === "object" &&
+          "persistentHostKeypair" in (value as Record<string, unknown>))
+      ) {
+        log.warn(`configStore: blocked renderer write to '${key}'`);
+        return;
+      }
+
+      const senderId = event.sender?.id;
+      if (typeof senderId !== "number" || !this.authorizedSenderIds.has(senderId)) {
+        log.warn(
+          `configStore: rejected set '${key}' from unauthorized sender ${senderId ?? "unknown"}`,
+        );
+        return;
+      }
+
+      this.set(key as keyof StoreSchema, value);
     });
 
     log.info("ConfigStore initialized");
@@ -237,6 +360,70 @@ export default class ConfigStore extends Service {
   }
   public get onDidAnyChange() {
     return this.conf.onDidAnyChange.bind(this.conf);
+  }
+
+  private isValidMainFrame(
+    event: IpcMainInvokeEvent | IpcMainEvent,
+  ): boolean {
+    return event.senderFrame === event.sender?.mainFrame;
+  }
+
+  private isYtmViewSender(
+    event: IpcMainInvokeEvent | IpcMainEvent,
+  ): boolean {
+    const senderId = event.sender?.id;
+    if (this.ytmViewSenderId !== null && senderId === this.ytmViewSenderId) {
+      return true;
+    }
+    const frameUrl = event.senderFrame?.url;
+    if (typeof frameUrl === "string" && frameUrl.length > 0) {
+      try {
+        return new URL(frameUrl).origin === "https://music.youtube.com";
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private isUntrustedWebOrigin(
+    event: IpcMainInvokeEvent | IpcMainEvent,
+  ): boolean {
+    const frameUrl = event.senderFrame?.url;
+    if (typeof frameUrl !== "string" || frameUrl.length === 0) {
+      return false;
+    }
+    try {
+      const parsed = new URL(frameUrl);
+      if (parsed.origin === "https://music.youtube.com") return false;
+      if (parsed.protocol === "ytmd-app:" || parsed.protocol === "file:") {
+        return false;
+      }
+      if (
+        parsed.protocol === "http:" &&
+        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return true;
+    }
+  }
+
+  private sanitizeBroadcastState(
+    state: Readonly<StoreSchema>,
+  ): Readonly<StoreSchema> {
+    if (!state.listenTogether?.persistentHostKeypair) {
+      return state;
+    }
+    return {
+      ...state,
+      listenTogether: {
+        ...state.listenTogether,
+        persistentHostKeypair: null,
+      },
+    };
   }
 
   // TODO: This should probably be moved somewhere else as this isn't the job of the config store

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeMount, ref } from "vue";
+import { onBeforeMount, onMounted, onUnmounted, ref } from "vue";
 
 const props = defineProps({
   title: {
@@ -42,8 +42,22 @@ window.ytmd.handleWindowEvents(state => {
   windowFullscreen.value = state.fullscreen;
 });
 
-window.navigator.windowControlsOverlay.addEventListener("geometrychange", event => {
+function handleGeometryChange(event: { visible: boolean }) {
   wcoVisible.value = event.visible;
+}
+
+onMounted(() => {
+  window.navigator.windowControlsOverlay.addEventListener(
+    "geometrychange",
+    handleGeometryChange,
+  );
+});
+
+onUnmounted(() => {
+  window.navigator.windowControlsOverlay.removeEventListener(
+    "geometrychange",
+    handleGeometryChange,
+  );
 });
 
 function restartApplicationForUpdate() {
@@ -107,9 +121,10 @@ if (props.isMainWindow) {
       >
         <button
           v-if="appUpdateDownloaded"
+          type="button"
           class="app-button update-button"
-          tabindex="1"
           title="Update ready! Click to restart"
+          aria-label="Update ready! Click to restart"
           @click="restartApplicationForUpdate"
         >
           <span class="material-symbols-outlined">upgrade</span>
@@ -119,16 +134,20 @@ if (props.isMainWindow) {
         <slot name="app-buttons" />
         <button
           v-if="hasHomeButton"
+          type="button"
           class="app-button"
-          tabindex="2"
+          title="Home"
+          aria-label="Home"
           @click="navigateToDefault"
         >
           <span class="material-symbols-outlined">home</span>
         </button>
         <button
           v-if="hasSettingsButton"
+          type="button"
           class="app-button"
-          tabindex="3"
+          title="Settings"
+          aria-label="Settings"
           @click="openSettingsWindow"
         >
           <span class="material-symbols-outlined">settings</span>
@@ -140,31 +159,39 @@ if (props.isMainWindow) {
       >
         <button
           v-if="hasMinimizeButton"
+          type="button"
           class="action-button window-minimize"
-          tabindex="4"
+          title="Minimize"
+          aria-label="Minimize"
           @click="minimizeWindow"
         >
           <span class="material-symbols-outlined">remove</span>
         </button>
         <button
           v-if="hasMaximizeButton && !windowMaximized"
+          type="button"
           class="action-button window-maximize"
-          tabindex="5"
+          title="Maximize"
+          aria-label="Maximize"
           @click="maximizeWindow"
         >
           <span class="material-symbols-outlined">square</span>
         </button>
         <button
-          v-if="hasMinimizeButton && windowMaximized"
+          v-if="hasMaximizeButton && windowMaximized"
+          type="button"
           class="action-button window-restore"
-          tabindex="6"
+          title="Restore"
+          aria-label="Restore"
           @click="restoreWindow"
         >
           <span class="material-symbols-outlined">filter_none</span>
         </button>
         <button
+          type="button"
           class="action-button window-close"
-          tabindex="7"
+          title="Close"
+          aria-label="Close"
           @click="closeWindow"
         >
           <span class="material-symbols-outlined">close</span>

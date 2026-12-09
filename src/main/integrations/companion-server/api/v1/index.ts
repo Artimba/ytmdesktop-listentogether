@@ -77,13 +77,7 @@ export const transformPlayerState = (state: PlayerState) => {
           metadataFilled: state.hasFullMetadata
         }
       : null,
-    // API Users:
-    // WARNING! WARNING! WARNING! WARNING!
-    // playlistId may not be what you expect it to be.
-    // - If the song playing comes from a randomly generated radio queue then this will be the id of that random queue (YTM does not persist these, pretend these IDs don't exist on the YTM backend)
-    // - If you add an album/playlist to queue once those songs start playing then playlistId will be the id of that album/playlist
-    // - Play Next for individual songs have a null playlistId when reached in a queue. Does not apply for Play Next to an entire album/playlist.
-    // In summary, this property doesn't reliably tell you this video belongs to the specified playlistId. Do not treat it as such. Use it as a state if something may be playing from a known playlistId
+    // Note: playlistId reflects the active queue source (including ephemeral radio IDs or null for individual Play Next tracks), not canonical playlist membership.
     playlistId: state.playlistId
   };
 };
@@ -133,8 +127,8 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
 
       case "setVolume": {
         const volume = commandRequest.data;
-        // Check if Volume is a number and between 0 and 100
-        if (isNaN(volume) || volume < 0 || volume > 100) {
+        // Check if Volume is a finite number between 0 and 100
+        if (!Number.isFinite(volume) || volume < 0 || volume > 100) {
           throw new InvalidVolumeError(volume);
         }
 
@@ -154,8 +148,11 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
 
       case "seekTo": {
         const position = commandRequest.data;
+        if (!Number.isFinite(position) || position < 0) {
+          throw new InvalidPositionError(position);
+        }
         const videoDetails = playerStateStore.getState().videoDetails;
-        if (videoDetails && (isNaN(position) || position < 0 || position > videoDetails.durationSeconds)) {
+        if (videoDetails && position > videoDetails.durationSeconds) {
           throw new InvalidPositionError(position);
         }
         remoteControlApi.postMessage("execute", "seekTo", position);
@@ -216,9 +213,12 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
 
       case "playQueueIndex": {
         const index = commandRequest.data;
+        if (!Number.isFinite(index) || index < 0) {
+          throw new InvalidQueueIndexError(index);
+        }
         const state = playerStateStore.getState();
 
-        if (state.queue && (isNaN(index) || index > state.queue.items.length + state.queue.automixItems.length - 1)) {
+        if (state.queue && index > state.queue.items.length + state.queue.automixItems.length - 1) {
           throw new InvalidQueueIndexError(index);
         }
 
@@ -246,8 +246,11 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
         }
 
         const index = commandRequest.data.index;
+        if (!Number.isFinite(index) || index < 0) {
+          throw new InvalidQueueIndexError(index);
+        }
         const state = playerStateStore.getState();
-        if (state.queue && (isNaN(index) || index > state.queue.items.length)) {
+        if (state.queue && index > state.queue.items.length) {
           throw new InvalidQueueIndexError(index);
         }
 
@@ -261,9 +264,12 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
 
       case "queueRemove": {
         const index = commandRequest.data;
+        if (!Number.isFinite(index) || index < 0) {
+          throw new InvalidQueueIndexError(index);
+        }
         const state = playerStateStore.getState();
 
-        if (state.queue && (isNaN(index) || index > state.queue.items.length - 1)) {
+        if (state.queue && index > state.queue.items.length - 1) {
           throw new InvalidQueueIndexError(index);
         }
 
@@ -274,13 +280,19 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       case "queueMove": {
         const fromIndex = commandRequest.data.fromIndex;
         const toIndex = commandRequest.data.toIndex;
+        if (!Number.isFinite(fromIndex) || fromIndex < 0) {
+          throw new InvalidQueueIndexError(fromIndex);
+        }
+        if (!Number.isFinite(toIndex) || toIndex < 0) {
+          throw new InvalidQueueIndexError(toIndex);
+        }
         const state = playerStateStore.getState();
 
-        if (state.queue && (isNaN(fromIndex) || fromIndex > state.queue.items.length - 1)) {
+        if (state.queue && fromIndex > state.queue.items.length - 1) {
           throw new InvalidQueueIndexError(fromIndex);
         }
 
-        if (state.queue && (isNaN(toIndex) || toIndex > state.queue.items.length - 1)) {
+        if (state.queue && toIndex > state.queue.items.length - 1) {
           throw new InvalidQueueIndexError(toIndex);
         }
 
@@ -367,6 +379,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       }
 
       const requestId = crypto.randomUUID();
+      const initChannel = `companionAuthorization:init:${requestId}`;
 
       let authorizationWindowClosed = false;
 
@@ -388,30 +401,45 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
           sandbox: true,
           contextIsolation: true,
           preload: path.join(__dirname, `../preload/windows/authorize-companion/preload.cjs`),
-          additionalArguments: [requestId, authData.appName, request.body.code]
+          additionalArguments: [requestId]
         }
       });
-      authorizationWindow.loadURL(
-        app.isPackaged ? "ytmd-app://authorize-companion" : ALL_WINDOWS_VITE_DEV_SERVER_URL + "/windows/authorize-companion/index.html"
-      );
-      authorizationWindow.show();
-      authorizationWindow.flashFrame(true);
 
-      authorizationWindow.webContents.setWindowOpenHandler(() => {
+      ipcMain.handle(initChannel, event => {
+        if (
+          authorizationWindow.isDestroyed() ||
+          event.sender !== authorizationWindow.webContents ||
+          (authorizationWindow.webContents.mainFrame && event.senderFrame !== authorizationWindow.webContents.mainFrame)
+        ) {
+          throw new Error("Unauthorized");
+        }
         return {
-          action: "deny"
+          appName: authData.appName,
+          code: request.body.code
         };
-      });
-
-      authorizationWindow.webContents.on("will-navigate", event => {
-        if (!app.isPackaged) if (event.url.startsWith("http://localhost")) return;
-
-        event.preventDefault();
       });
 
       authorizationWindows.push(authorizationWindow);
 
       try {
+        authorizationWindow.loadURL(
+          app.isPackaged ? "ytmd-app://authorize-companion" : ALL_WINDOWS_VITE_DEV_SERVER_URL + "/windows/authorize-companion/index.html"
+        );
+        authorizationWindow.show();
+        authorizationWindow.flashFrame(true);
+
+        authorizationWindow.webContents.setWindowOpenHandler(() => {
+          return {
+            action: "deny"
+          };
+        });
+
+        authorizationWindow.webContents.on("will-navigate", event => {
+          if (!app.isPackaged) if (event.url.startsWith("http://localhost")) return;
+
+          event.preventDefault();
+        });
+
         // Open the DevTools.
         if (!app.isPackaged) {
           authorizationWindow.webContents.openDevTools({
@@ -455,6 +483,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
           ipcMain.once(`companionWindow:close:${requestId}`, closeListener);
           authorizationWindow.once("closed", () => {
             authorizationWindowClosed = true;
+            ipcMain.removeHandler(initChannel);
             closeListener(null);
           });
         });
@@ -477,6 +506,7 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
           throw new AuthorizationDeniedError();
         }
       } finally {
+        ipcMain.removeHandler(initChannel);
         const index = authorizationWindows.indexOf(authorizationWindow);
         if (index > -1) {
           authorizationWindows.splice(index, 1);
@@ -577,17 +607,15 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       next(new UnauthenticatedError());
     }
   });
-  // Will look into enabling sending commands/requests over the websocket at a later point in time
-  /*fastify.io.of("/api/v1/realtime").on("connection", socket => {
-    socket.on("command", (command: RemoteCommand) => {
-      sendCommand(command);
-    });
-  });*/
-
   const stateStoreListener = (state: PlayerState) => {
     fastify.io.of("/api/v1/realtime").emit("state-update", transformPlayerState(state));
   };
   playerStateStore.on("state-changed", stateStoreListener);
+
+  const progressChangedListener = () => {
+    fastify.io.of("/api/v1/realtime").emit("state-update", transformPlayerState(playerStateStore.getState()));
+  };
+  playerStateStore.on("progress-changed", progressChangedListener);
 
   const createPlaylistObservedListener = (playlist: Playlist) => {
     fastify.io.of("/api/v1/realtime").emit("playlist-created", playlist);
@@ -603,12 +631,10 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
     // This should normally close on its own but we'll make sure it's closed out
     fastify.io.close();
     playerStateStore.off("state-changed", stateStoreListener);
+    playerStateStore.off("progress-changed", progressChangedListener);
     playerStateStore.off("playlist-created", createPlaylistObservedListener);
     playerStateStore.off("playlist-deleted", deletePlaylistObservedListener);
   });
 };
-
-//// @ts-expect-error This is for ESM purposes so that Fastify isn't trying to use CJS require.cache to get the name
-//CompanionServerAPIv1[Symbol.for("fastify.display-name")] = "CompanionServerAPIv1";
 
 export default CompanionServerAPIv1;

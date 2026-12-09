@@ -34,8 +34,10 @@ const isRoomSynced = computed(
     listenTogetherState.value?.room?.listeningMode === "room",
 );
 const isHost = computed(() => listenTogetherState.value?.room?.isHost ?? false);
-const isGuestRestricted = computed(() => inRoom.value && !isHost.value);
+const isGuestRestricted = computed(() => isRoomSynced.value && !isHost.value);
 let unsubListenTogether: (() => void) | null = null;
+let unsubPlayerState: (() => void) | null = null;
+let unsubProgressChanged: (() => void) | null = null;
 
 const volume = ref(state.value?.volume ?? 0);
 
@@ -43,11 +45,17 @@ const videoProgress = ref(0);
 const videoLength = ref(0);
 const videoId = ref("");
 
+const progressPct = computed(() => {
+  if (videoLength.value <= 0) return 0;
+  return Math.max(0, Math.min(100, (videoProgress.value / videoLength.value) * 100));
+});
+
 const seekbarContainer = useTemplateRef("seekbarContainer");
 const infoContainer = useTemplateRef("infoContainer");
 const infoTitle = useTemplateRef("infoTitle");
 
-function getHighestResThumbnail(thumbnails: Thumbnail[]): string {
+function getHighestResThumbnail(thumbnails: Thumbnail[] | undefined): string {
+  if (!thumbnails || thumbnails.length === 0) return "";
   return thumbnails.reduce(
     (accumulator, current) =>
       current.height * current.width <= accumulator.height * accumulator.width
@@ -59,7 +67,8 @@ function getHighestResThumbnail(thumbnails: Thumbnail[]): string {
 
 let seekbarDragging = false;
 
-async function stateChanged(newState) {
+async function stateChanged(newState: PlayerState | null) {
+  if (!newState) return;
   state.value = newState;
 
   if (newState.videoDetails && newState.videoDetails.id != videoId.value) {
@@ -84,11 +93,10 @@ async function stateChanged(newState) {
   }
 
   volume.value = newState.volume;
-  state.value = newState;
 }
 
 function reconcileMarquee() {
-  if (infoTitle.value) {
+  if (infoTitle.value && infoContainer.value) {
     if (infoTitle.value.scrollWidth > infoContainer.value.clientWidth) {
       infoTitle.value.classList.add("marquee");
     } else {
@@ -97,10 +105,39 @@ function reconcileMarquee() {
   }
 }
 
+function handleMouseMove(event: MouseEvent) {
+  if (!seekbarDragging) return;
+  if (event.clientX > -1) {
+    seek(event);
+  }
+}
+
+function handleMouseUp() {
+  if (seekbarDragging) {
+    seekbarDragging = false;
+    document.body.style.userSelect = "";
+  }
+}
+
 onMounted(() => {
-  window.ytmd.playerStore.handleStateChanged((newState) => {
-    stateChanged(newState);
+  const stateUnsub = window.ytmd.playerStore.handleStateChanged((newState) => {
+    void stateChanged(newState);
   });
+  unsubPlayerState = typeof stateUnsub === "function" ? stateUnsub : null;
+
+  const progressUnsub = window.ytmd.playerStore.handleProgressChanged?.(
+    (payload) => {
+      if (
+        !seekbarDragging &&
+        payload.videoId != null &&
+        payload.videoId === state.value?.videoDetails?.id
+      ) {
+        videoProgress.value = payload.videoProgress;
+      }
+    },
+  );
+  unsubProgressChanged =
+    typeof progressUnsub === "function" ? progressUnsub : null;
 
   unsubListenTogether = window.ytmd.listenTogether.onStateChanged(
     (nextState) => {
@@ -108,12 +145,21 @@ onMounted(() => {
     },
   );
 
+  document.addEventListener("mousemove", handleMouseMove);
+  document.addEventListener("mouseup", handleMouseUp);
+  window.addEventListener("resize", reconcileMarquee);
+
   window.ytmd.requestWindowState();
-  stateChanged(state.value);
+  void stateChanged(state.value);
 });
 
 onUnmounted(() => {
+  unsubPlayerState?.();
+  unsubProgressChanged?.();
   unsubListenTogether?.();
+  document.removeEventListener("mousemove", handleMouseMove);
+  document.removeEventListener("mouseup", handleMouseUp);
+  window.removeEventListener("resize", reconcileMarquee);
 });
 
 const seekHandleVisible = ref(false);
@@ -135,7 +181,7 @@ function hideSeekHandle() {
   seekHandleVisible.value = false;
 }
 
-function startDrag(event) {
+function startDrag(event: MouseEvent) {
   if (isGuestRestricted.value) return;
   seekbarDragging = true;
   seek(event);
@@ -143,41 +189,31 @@ function startDrag(event) {
   document.body.style.userSelect = "none";
 }
 
-function getOffsetX(event, rect) {
+function getOffsetX(event: MouseEvent, rect: DOMRect) {
   let offsetX = event.clientX - rect.left;
   offsetX = Math.max(0, Math.min(offsetX, rect.width));
   return offsetX;
 }
 
-function seek(event) {
-  if (isGuestRestricted.value) return;
+function seek(event: MouseEvent) {
+  if (isGuestRestricted.value || !seekbarContainer.value) return;
   const seekbarRect = seekbarContainer.value.getBoundingClientRect();
+  if (seekbarRect.width <= 0) return;
   const offsetX = getOffsetX(event, seekbarRect);
-  const seekToValue = (offsetX * videoLength.value) / seekbarRect.width;
+  const seekToValue =
+    videoLength.value > 0
+      ? (offsetX * videoLength.value) / seekbarRect.width
+      : 0;
   videoProgress.value = seekToValue;
   window.ytmd.executeCommandInYTMView("seekTo", seekToValue);
 }
-
-document.addEventListener("mousemove", (event) => {
-  if (!seekbarDragging) return;
-  if (event.clientX > -1) {
-    seek(event);
-  }
-});
-
-document.addEventListener("mouseup", () => {
-  if (seekbarDragging) {
-    seekbarDragging = false;
-
-    document.body.style.userSelect = "";
-  }
-});
 
 function previousVideo() {
   if (isGuestRestricted.value) return;
   window.ytmd.executeCommandInYTMView("previous");
 }
 function playPauseVideo() {
+  if (isGuestRestricted.value) return;
   window.ytmd.executeCommandInYTMView("playPause");
 }
 function nextVideo() {
@@ -198,8 +234,6 @@ function toggleMute() {
     window.ytmd.executeCommandInYTMView("unmute");
   }
 }
-
-window.addEventListener("resize", reconcileMarquee);
 </script>
 
 <template>
@@ -228,13 +262,13 @@ window.addEventListener("resize", reconcileMarquee);
         <div class="seekbar">
           <div
             class="progress"
-            :style="{ width: `${(videoProgress / videoLength) * 100}%` }"
+            :style="{ width: `${progressPct}%` }"
           />
           <div
             v-if="seekHandleVisible"
             id="handle"
             class="handle"
-            :style="{ left: `${(videoProgress / videoLength) * 100}%` }"
+            :style="{ left: `${progressPct}%` }"
           />
         </div>
       </div>
@@ -249,7 +283,12 @@ window.addEventListener("resize", reconcileMarquee);
           >
             <span class="icon material-symbols-outlined">skip_previous</span>
           </button>
-          <button class="play-pause" @click="playPauseVideo">
+          <button
+            class="play-pause"
+            :class="{ 'guest-disabled': isGuestRestricted }"
+            :disabled="isGuestRestricted"
+            @click="playPauseVideo"
+          >
             <span
               v-if="state?.trackState == VideoState.Paused"
               class="icon material-symbols-outlined"
@@ -401,19 +440,6 @@ window.addEventListener("resize", reconcileMarquee);
   cursor: pointer;
   height: 100%;
   -webkit-app-region: no-drag;
-}
-
-.volume {
-  -webkit-app-region: no-drag;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-
-.volume .slider {
-  width: 56px;
-  margin-right: 6px;
-  margin-bottom: 3px;
 }
 
 .volume {

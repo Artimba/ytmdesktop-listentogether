@@ -9,15 +9,21 @@ import {
   redactLogUrl,
   type ListenTogetherLogger,
 } from "~shared/listentogether/logger";
-import { isAllowedSignalingUrl } from "~shared/listentogether/protocol";
+import {
+  isAllowedSignalingUrl,
+  isAlwaysBlockedIpv4,
+  isAlwaysBlockedIpv6,
+  isPrivateIpv6,
+  isPrivateOrCgnatIpv4,
+  parseIpv6Words,
+  parseStrictIpv4Octets,
+} from "~shared/listentogether/protocol";
 import { signEd25519 } from "../crypto";
 import {
-  parseIpv4Octets,
   parseRelayControlMessage,
-  type ITransport,
   type RelayControlMessage,
-  type TransportConnection,
-} from "./types";
+} from "./relay-protocol";
+import type { ITransport, TransportConnection } from "./types";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000;
@@ -50,112 +56,15 @@ function decodeStrictBase64(b64: string): Buffer | null {
   return Buffer.from(b64, "base64");
 }
 
-function isDisallowedDnsIpv4([o0, o1]: [
-  number,
-  number,
-  number,
-  number,
-]): boolean {
-  if (o0 === 0) return true; // 0.0.0.0/8 unspecified
-  if (o0 === 10) return true; // 10.0.0.0/8 private
-  if (o0 === 100 && o1 >= 64 && o1 <= 127) return true; // 100.64.0.0/10 CGNAT / Tailscale
-  if (o0 === 127) return true; // 127.0.0.0/8 loopback
-  if (o0 === 169 && o1 === 254) return true; // 169.254.0.0/16 link-local / metadata
-  if (o0 === 172 && o1 >= 16 && o1 <= 31) return true; // 172.16.0.0/12 private
-  if (o0 === 192 && o1 === 168) return true; // 192.168.0.0/16 private
-  if (o0 >= 224) return true; // multicast / reserved
-  return false;
-}
-
-function expandIpv6Words(ip: string): number[] | null {
-  const clean = ip.split("%")[0];
-  const halves = clean.split("::");
-  if (halves.length > 2) return null;
-
-  const parsePart = (part: string, isTail: boolean): number[] | null => {
-    if (part === "") return [];
-    const tokens = part.split(":");
-    const words: number[] = [];
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      if (token.includes(".")) {
-        if (!isTail || i !== tokens.length - 1) return null;
-        const v4 = parseIpv4Octets(token);
-        if (!v4) return null;
-        words.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
-      } else {
-        if (!/^[0-9a-fA-F]{1,4}$/.test(token)) return null;
-        words.push(parseInt(token, 16));
-      }
-    }
-    return words;
-  };
-
-  if (halves.length === 1) {
-    const words = parsePart(halves[0], true);
-    return words && words.length === 8 ? words : null;
-  }
-
-  const head = parsePart(halves[0], false);
-  const tail = parsePart(halves[1], true);
-  if (!head || !tail) return null;
-  const missing = 8 - (head.length + tail.length);
-  if (missing < 1) return null;
-  return [...head, ...Array.from<number>({ length: missing }).fill(0), ...tail];
-}
-
 function isDisallowedDnsIp(address: string): boolean {
-  const v4 = parseIpv4Octets(address);
+  const v4 = parseStrictIpv4Octets(address);
   if (v4) {
-    return isDisallowedDnsIpv4(v4);
+    return isAlwaysBlockedIpv4(v4) || isPrivateOrCgnatIpv4(v4);
   }
-  const words = expandIpv6Words(address);
+  const clean = address.split("%")[0];
+  const words = parseIpv6Words(clean);
   if (!words) return true;
-  if (words.every((w) => w === 0)) return true; // ::
-  if (words.slice(0, 7).every((w) => w === 0) && words[7] === 1) return true; // ::1
-  if ((words[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-  if ((words[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-  if ((words[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-
-  const zeroPrefix =
-    words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0;
-  if (
-    zeroPrefix &&
-    ((words[4] === 0 && (words[5] === 0xffff || words[5] === 0)) ||
-      (words[4] === 0xffff && words[5] === 0))
-  ) {
-    const embedded: [number, number, number, number] = [
-      (words[6] >> 8) & 0xff,
-      words[6] & 0xff,
-      (words[7] >> 8) & 0xff,
-      words[7] & 0xff,
-    ];
-    return isDisallowedDnsIpv4(embedded);
-  }
-  if (
-    words[0] === 0x0064 &&
-    words[1] === 0xff9b &&
-    words[2] === 0 &&
-    words[3] === 0 &&
-    words[4] === 0 &&
-    words[5] === 0
-  ) {
-    return isDisallowedDnsIpv4([
-      (words[6] >> 8) & 0xff,
-      words[6] & 0xff,
-      (words[7] >> 8) & 0xff,
-      words[7] & 0xff,
-    ]);
-  }
-  if (words[0] === 0x2002) {
-    return isDisallowedDnsIpv4([
-      (words[1] >> 8) & 0xff,
-      words[1] & 0xff,
-      (words[2] >> 8) & 0xff,
-      words[2] & 0xff,
-    ]);
-  }
-  return false;
+  return isAlwaysBlockedIpv6(words) || isPrivateIpv6(words);
 }
 
 /**
@@ -556,6 +465,13 @@ export class RelayWsTransport implements ITransport {
               return;
             }
             if (msg.type === "RELAY_FRAME") {
+              if (msg.fromPeerId !== "host") {
+                this.logger.warn?.(
+                  "RelayWsTransport dropped RELAY_FRAME not from host",
+                  { fromPeerId: msg.fromPeerId ?? null },
+                );
+                return;
+              }
               const payload = decodeStrictBase64(msg.payloadB64);
               if (!payload) {
                 this.logger.warn?.(
@@ -1090,8 +1006,11 @@ export class RelayHostClient {
         this.getOrCreateVirtualPeer(msg.relayPeerId);
       }
     } else if (msg.type === "RELAY_FRAME") {
-      if (!msg.fromPeerId) {
-        this.logger.warn?.("RelayHostClient received RELAY_FRAME without fromPeerId");
+      if (!msg.fromPeerId || msg.fromPeerId === "host") {
+        this.logger.warn?.(
+          "RelayHostClient dropped RELAY_FRAME with invalid fromPeerId",
+          { fromPeerId: msg.fromPeerId ?? null },
+        );
         return;
       }
       const payload = decodeStrictBase64(msg.payloadB64);

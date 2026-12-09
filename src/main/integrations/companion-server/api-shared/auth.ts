@@ -1,8 +1,9 @@
 import crypto from "crypto";
 import { safeStorage } from "electron";
-import { FastifyReply, FastifyRequest, HookHandlerDoneFunction } from "fastify";
+import { FastifyReply, FastifyRequest } from "fastify";
 import { AuthToken } from "../../../../shared/integrations/companion-server/types";
 import ConfigStore from "../../../services/configstore";
+import { UnauthenticatedError } from "./errors";
 
 const temporaryCodeMap: { [code: string]: { appId: string; appVersion: string; appName: string } } = {};
 
@@ -87,10 +88,11 @@ export async function createAuthTokenAsync(configStore: ConfigStore, appId: stri
   return token;
 }
 
-export async function isAuthValidAsync(configStore: ConfigStore, authToken: string): [boolean, string | null] {
-  if (!authToken) return [false, null];
+export async function isAuthValidAsync(configStore: ConfigStore, authToken: string): Promise<[boolean, string | null]> {
+  if (typeof authToken !== "string" || !authToken) return [false, null];
 
   const authTokenHash = crypto.createHash("sha256").update(authToken).digest("hex");
+  const authTokenHashBuf = Buffer.from(authTokenHash, "utf8");
 
   let authTokens: AuthToken[] = [];
   try {
@@ -103,7 +105,9 @@ export async function isAuthValidAsync(configStore: ConfigStore, authToken: stri
   let validSession = false;
   let id: string | null = null;
   for (const authSession of authTokens) {
-    if (authSession.token == authTokenHash) {
+    if (typeof authSession.token !== "string") continue;
+    const sessionTokenBuf = Buffer.from(authSession.token, "utf8");
+    if (sessionTokenBuf.length === authTokenHashBuf.length && crypto.timingSafeEqual(sessionTokenBuf, authTokenHashBuf)) {
       id = authSession.id;
       validSession = true;
       break;
@@ -117,14 +121,10 @@ export async function isAuthValidAsync(configStore: ConfigStore, authToken: stri
   return [false, null];
 }
 
-export async function isAuthValidMiddlewareAsync(configStore: ConfigStore, request: FastifyRequest, response: FastifyReply) {
+export async function isAuthValidMiddlewareAsync(configStore: ConfigStore, request: FastifyRequest, _response: FastifyReply) {
   const authToken = request.headers.authorization;
-  if (!authToken) {
-    response.code(401);
-    response.send({
-      error: "UNAUTHORIZED"
-    });
-    return;
+  if (typeof authToken !== "string" || !authToken) {
+    throw new UnauthenticatedError();
   }
 
   const [validSession, tokenId] = await isAuthValidAsync(configStore, authToken);
@@ -132,10 +132,6 @@ export async function isAuthValidMiddlewareAsync(configStore: ConfigStore, reque
   if (validSession && !!tokenId) {
     request.authId = tokenId;
   } else {
-    response.code(401);
-    response.send({
-      error: "UNAUTHORIZED"
-    });
-    throw new Error("Unauthorized");
+    throw new UnauthenticatedError();
   }
 }

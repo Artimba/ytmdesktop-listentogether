@@ -9,7 +9,10 @@
 // - Add functions to exposeInMainWorld when you need to call back to the main program. By nature you should not trust data coming from this.
 
 // Early bail if the page isn't YTM. This could be an account login or something else
-if (window.location.hostname !== "music.youtube.com") {
+if (
+  window.location.protocol !== "https:" ||
+  window.location.hostname !== "music.youtube.com"
+) {
   throw new Error(
     "[YTMDFastFail]: THIS IS NOT AN ERROR! Location not applicable bailing preload",
   );
@@ -24,13 +27,28 @@ import scriptsRaw from "./scripts?raw";
 const store = new Store<StoreSchema>();
 
 let protectedApiBound = false;
+let ytmReadyHandled = false;
+let ytmErroredHandled = false;
 window.addEventListener("message", async (event) => {
-  if (event.data === "ytmd-protected-api-port" && !protectedApiBound) {
+  if (
+    event.source !== window ||
+    event.origin !== "https://music.youtube.com"
+  ) {
+    return;
+  }
+
+  if (
+    event.data === "ytmd-protected-api-port" &&
+    !protectedApiBound &&
+    event.ports &&
+    event.ports.length > 0
+  ) {
     ipcRenderer.postMessage("protectedApi:bindPort", null, [...event.ports]);
     protectedApiBound = true;
   }
 
-  if (event.data?.op && event.data.op === "ytmd-ready") {
+  if (event.data?.op === "ytmd-ready" && !ytmReadyHandled) {
+    ytmReadyHandled = true;
     ipcRenderer.send("ytmView:ready", event.data.completions);
 
     const listenTogetherPendingColdStart = Boolean(
@@ -151,7 +169,8 @@ window.addEventListener("message", async (event) => {
     });
   }
 
-  if (event.data?.op === "ytmd-errored") {
+  if (event.data?.op === "ytmd-errored" && !ytmErroredHandled) {
+    ytmErroredHandled = true;
     console.error(
       "[YTMView Preload] Page-world setup errored",
       event.data.error,

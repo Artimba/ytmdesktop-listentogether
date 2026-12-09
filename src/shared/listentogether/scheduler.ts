@@ -10,10 +10,10 @@ import {
 } from "./protocol";
 
 const MAX_HISTORY_VIDEO_IDS = 20;
-const OFF_MAX_QUEUED_PER_DJ = 25;
-const OFF_DEBOUNCE_MS = 1_000;
-const STRICT_MAX_QUEUED_PER_DJ = 3;
-const STRICT_COOLDOWN_MS = 30_000;
+export const OFF_MAX_QUEUED_PER_DJ = 25;
+export const OFF_DEBOUNCE_MS = 1_000;
+export const STRICT_MAX_QUEUED_PER_DJ = 3;
+export const STRICT_COOLDOWN_MS = 30_000;
 
 export type SchedulerState = {
   mode: QueueMode;
@@ -444,7 +444,18 @@ export function dequeueNextTrack(
   return { track: null, state };
 }
 
+const materializedQueueCache = new WeakMap<
+  SchedulerState,
+  readonly QueueTrack[]
+>();
+
+/** Materializes the effective playback queue order for a scheduler state. */
 export function materializeQueue(state: SchedulerState): QueueTrack[] {
+  const cached = materializedQueueCache.get(state);
+  if (cached) {
+    return [...cached];
+  }
+
   const result: QueueTrack[] = [...state.pinnedNext];
 
   if (state.mode === "fifo") {
@@ -460,7 +471,8 @@ export function materializeQueue(state: SchedulerState): QueueTrack[] {
         result.push(track);
       }
     }
-    return result;
+    materializedQueueCache.set(state, result);
+    return [...result];
   }
 
   const simIndices: Record<string, number> = {};
@@ -477,7 +489,8 @@ export function materializeQueue(state: SchedulerState): QueueTrack[] {
     simRounds[chosen.djId] = chosen.round + 1;
   }
 
-  return result;
+  materializedQueueCache.set(state, result);
+  return [...result];
 }
 
 export function peekAutoplayNext(state: SchedulerState): QueueTrack | null {
@@ -1196,6 +1209,11 @@ export function purgePeerTracks(
   const purgedAutoplayCount =
     state.autoplayPool.length - nextAutoplayPool.length;
 
+  const nextDjNextRound = { ...state.djNextRound };
+  delete nextDjNextRound[peerId];
+  const nextLastEnqueueAtByDj = { ...state.lastEnqueueAtByDj };
+  delete nextLastEnqueueAtByDj[peerId];
+
   logger.info?.("Purged peer tracks from scheduler", {
     peerId,
     reason,
@@ -1207,6 +1225,8 @@ export function purgePeerTracks(
     ...state,
     pinnedNext: nextPinned,
     perDjQueues: nextPerDjQueues,
+    djNextRound: nextDjNextRound,
+    lastEnqueueAtByDj: nextLastEnqueueAtByDj,
     fifoOrder: state.fifoOrder.filter((id) => !removedEntryIds.has(id)),
     autoplayPool: nextAutoplayPool,
   };

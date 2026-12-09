@@ -54,12 +54,14 @@ vi.mock("electron-log", () => ({
 
 import { LISTEN_TOGETHER_IPC } from "~shared/listentogether/ipc";
 import {
+  DEFAULT_ROOM_SETTINGS,
   parseInviteUrl,
   type QueueTrack,
 } from "~shared/listentogether/protocol";
 import { PlayerSignal, VideoState } from "~shared/playerstatestore/types";
 import { YTMViewStatus } from "~shared/types";
 import { createRelayServer } from "../../../../../server/listen-relay/src/index";
+import { encryptFrame } from "../crypto";
 import ListenTogetherService, {
   extractVideoIdFromInput,
   type ListenTogetherServiceDeps,
@@ -528,14 +530,17 @@ function createServiceHarness(
     trustedSignalingHosts?: string[];
     onInvoke?: (name: string, args: unknown[]) => unknown;
     disableDirectHost?: boolean;
+    configStore?: ReturnType<typeof createFakeConfigStore>;
   } = {},
 ) {
   const ipc = createFakeIpcMain();
-  const configStore = createFakeConfigStore({
-    displayName,
-    signalingUrl: extraDeps.signalingUrl ?? null,
-    trustedSignalingHosts: extraDeps.trustedSignalingHosts ?? [],
-  });
+  const configStore =
+    extraDeps.configStore ??
+    createFakeConfigStore({
+      displayName,
+      signalingUrl: extraDeps.signalingUrl ?? null,
+      trustedSignalingHosts: extraDeps.trustedSignalingHosts ?? [],
+    });
   const memoryStore = createFakeMemoryStore();
   const ytmViewManager = new FakeYtmViewManager();
   const playerStateStore = new FakePlayerStateStore();
@@ -1223,7 +1228,9 @@ describe("ListenTogetherService", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(host.service.getUIState().room?.isLocalNetworkOnly).toBe(true);
-    expect(guest.service.getUIState().room?.hostGraceRemainingMs).toBe(20_000);
+    expect(guest.service.getUIState().room?.hostGraceDeadlineMs).toBe(
+      Date.now() + 20_000,
+    );
 
     // Advance 1s -> Host reconnects via HOST_RESUME (epoch 1 -> 2)
     hostClockMs += 1_000;
@@ -1251,7 +1258,7 @@ describe("ListenTogetherService", () => {
     await vi.advanceTimersByTimeAsync(600);
 
     expect(guest.service.getUIState().view).toBe("active");
-    expect(guest.service.getUIState().room?.hostGraceRemainingMs).toBeNull();
+    expect(guest.service.getUIState().room?.hostGraceDeadlineMs).toBeNull();
     expect(guestLogs.entries).toContainEqual(
       expect.objectContaining({
         level: "info",
@@ -1349,13 +1356,19 @@ describe("ListenTogetherService", () => {
     hub.hostsByLookup.get(primaryLookupId)!.simulateDrop(1006, "Host offline");
     await vi.advanceTimersByTimeAsync(0);
 
+    const expectedGraceDeadlineMs = Date.now() + 20_000;
     expect(guest.service.getUIState().view).toBe("active");
-    expect(guest.service.getUIState().room?.hostGraceRemainingMs).toBe(20_000);
+    expect(guest.service.getUIState().room?.hostGraceDeadlineMs).toBe(
+      expectedGraceDeadlineMs,
+    );
 
     now += 10_000;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(guest.service.getUIState().view).toBe("active");
-    expect(guest.service.getUIState().room?.hostGraceRemainingMs).toBe(10_000);
+    expect(guest.service.getUIState().room?.hostGraceDeadlineMs).toBe(
+      expectedGraceDeadlineMs,
+    );
+    expect(expectedGraceDeadlineMs - Date.now()).toBe(10_000);
 
     now += 10_000;
     await vi.advanceTimersByTimeAsync(10_000);
@@ -2026,7 +2039,10 @@ describe("ListenTogetherService", () => {
     await host.service.createRoom({ displayName: "HostPersist" });
     expect(host.service.getUIState().room?.roomId).toBe(firstRoomId);
 
-    const newInviteUrl = host.service.getUIState().room?.inviteUrl!;
+    const newInviteUrl = host.service.getUIState().room?.inviteUrl;
+    if (!newInviteUrl) {
+      throw new Error("Expected inviteUrl to be set");
+    }
     const joinRes = await guest.service.joinByUrl(newInviteUrl, {
       displayName: "GuestFav",
       trustRelayHost: true,
@@ -2380,5 +2396,621 @@ describe("ListenTogetherService", () => {
       expect(alice.service.getUIState().room?.isHost).toBe(false);
       expect(charlie.service.getUIState().room?.isHost).toBe(false);
     });
+  });
+
+  describe("playlist and album staging across roles and rate limits", () => {
+    function makePlaylistTracks(prefix: string, count: number) {
+      const ids = [
+        "dQw4w9WgXcQ",
+        "9bZkp7q19f0",
+        "kJQP7kiw5Fk",
+        "3JZ_D3ELwOQ",
+        "fJ9rUzIMcZQ",
+        "JGwWNGJdvx8",
+      ];
+      return Array.from({ length: count }, (_, idx) => ({
+        videoId: ids[idx % ids.length]!,
+        title: `${prefix} Track ${idx + 1}`,
+        author: `${prefix} Artist`,
+        durationSec: 180 + idx * 10,
+        thumbnailUrl: null,
+      }));
+    }
+
+    it("adds all playlist/album tracks immediately for Host and blocks Listener attempts", async () => {
+      vi.useFakeTimers();
+      const hub = createFakeRelayHub();
+      let now = 10_000;
+
+      const hostTracks = makePlaylistTracks("HostAlbum", 3);
+      const host = createServiceHarness("HostAlice", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        disableDirectHost: true,
+        createRelayHostClient: hub.createRelayHostClient,
+        onInvoke: (name) => {
+          if (name === "resolvePlaylistTracks") {
+            return { ok: true, title: "Host Album", tracks: hostTracks };
+          }
+          return undefined;
+        },
+      });
+      const listener = createServiceHarness("ListenerBob", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        createRelayTransport: hub.createRelayTransport,
+        onInvoke: (name) => {
+          if (name === "resolvePlaylistTracks") {
+            return { ok: true, title: "Blocked Album", tracks: hostTracks };
+          }
+          return undefined;
+        },
+      });
+      cleanups.push(async () => {
+        listener.service.onTerminated();
+        host.service.onTerminated();
+      });
+
+      await host.service.createRoom({ displayName: "HostAlice" });
+      await listener.service.joinByUrl(host.service.getUIState().room!.inviteUrl!, {
+        displayName: "ListenerBob",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+
+      const listenerPeerId = host.service
+        .getUIState()
+        .room!.members.find((m) => m.displayName === "ListenerBob")!.peerId;
+      await host.service.handleCommand({
+        type: "moderateMember",
+        targetPeerId: listenerPeerId,
+        action: "make-listener",
+      });
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Host quick-adds 3-track album -> all 3 added immediately
+      host.listenApi.emit("quickAddPlaylist", { playlistId: "OLAK5uy_host1" });
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(host.service.getUIState().room?.currentTrack?.title).toBe(
+        "HostAlbum Track 1",
+      );
+      expect(
+        host.service.getUIState().room?.queue.map((t) => t.title),
+      ).toEqual(["HostAlbum Track 2", "HostAlbum Track 3"]);
+      expect(host.service.getUIState().room?.noticeBanner).toBe(
+        "Added 3 songs from playlist",
+      );
+
+      // Listener quick-add and local playlist add are blocked
+      listener.listenApi.emit("quickAddPlaylist", { playlistId: "PL_blocked" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(listener.service.getUIState().room?.noticeBanner).toBe(
+        "Only Host and DJs can add songs",
+      );
+
+      listener.listenApi.emit("localPlaybackStarted", {
+        kind: "playlist",
+        playlistId: "OLAK5uy_local_blocked",
+        title: "Blocked Local Album",
+      });
+      const localRes = await listener.service.handleCommand({
+        type: "addLocalPlaylistToQueue",
+      });
+      expect(localRes).toEqual({ ok: false, error: "Listeners cannot add songs" });
+      expect(host.service.getUIState().room?.queue).toHaveLength(2);
+    });
+
+    it("stages non-host DJ playlists slowly respecting the 1s rate limit in off mode", async () => {
+      vi.useFakeTimers();
+      const hub = createFakeRelayHub();
+      let now = 10_000;
+      const djLogs = createSpyLogger();
+
+      const djTracks = makePlaylistTracks("DjMix", 3);
+      const host = createServiceHarness("HostAlice", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        disableDirectHost: true,
+        createRelayHostClient: hub.createRelayHostClient,
+      });
+      const dj = createServiceHarness("DJBob", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        logger: djLogs.logger,
+        createRelayTransport: hub.createRelayTransport,
+        onInvoke: (name) => {
+          if (name === "resolvePlaylistTracks") {
+            return { ok: true, title: "DJ Mix", tracks: djTracks };
+          }
+          return undefined;
+        },
+      });
+      cleanups.push(async () => {
+        dj.service.onTerminated();
+        host.service.onTerminated();
+      });
+
+      await host.service.createRoom({ displayName: "HostAlice" });
+      await host.service.handleCommand({
+        type: "addSongByUrlOrId",
+        input: "dQw4w9WgXcQ",
+      });
+      await dj.service.joinByUrl(host.service.getUIState().room!.inviteUrl!, {
+        displayName: "DJBob",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+
+      dj.listenApi.emit("quickAddPlaylist", { playlistId: "PL_dj_mix_3" });
+      await vi.advanceTimersByTimeAsync(20);
+
+      // Track 1 arrives right away; tracks 2 and 3 wait for cooldown
+      expect(host.service.getUIState().room?.queue.map((t) => t.title)).toEqual([
+        "DjMix Track 1",
+      ]);
+
+      now += 1_100;
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(host.service.getUIState().room?.queue.map((t) => t.title)).toEqual([
+        "DjMix Track 1",
+        "DjMix Track 2",
+      ]);
+
+      now += 1_100;
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(host.service.getUIState().room?.queue.map((t) => t.title)).toEqual([
+        "DjMix Track 1",
+        "DjMix Track 2",
+        "DjMix Track 3",
+      ]);
+      expect(dj.service.getUIState().room?.noticeBanner).toBe(
+        "Added 3 songs from playlist",
+      );
+      expect(dj.service.getUIState().room?.rateLimitReason).toBeNull();
+      expect(dj.service.getUIState().room?.rateLimitUntilMs).toBeNull();
+      expect(
+        djLogs.entries.some((e) => e.message.includes("action rejected")),
+      ).toBe(false);
+    });
+
+    it("automatically retries RATE_LIMITED during DJ staging without losing playlist tracks", async () => {
+      vi.useFakeTimers();
+      const hub = createFakeRelayHub();
+      let now = 20_000;
+
+      const djTracks = makePlaylistTracks("RetryMix", 3);
+      const host = createServiceHarness("HostAlice", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        disableDirectHost: true,
+        createRelayHostClient: hub.createRelayHostClient,
+      });
+      const dj = createServiceHarness("DJBob", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        createRelayTransport: hub.createRelayTransport,
+        onInvoke: (name) => {
+          if (name === "resolvePlaylistTracks") {
+            return { ok: true, title: "Retry Mix", tracks: djTracks };
+          }
+          return undefined;
+        },
+      });
+      cleanups.push(async () => {
+        dj.service.onTerminated();
+        host.service.onTerminated();
+      });
+
+      await host.service.createRoom({ displayName: "HostAlice" });
+      await host.service.handleCommand({
+        type: "addSongByUrlOrId",
+        input: "dQw4w9WgXcQ",
+      });
+      await dj.service.joinByUrl(host.service.getUIState().room!.inviteUrl!, {
+        displayName: "DJBob",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+
+      // Single song sent right before playlist, then clear client-side timestamp to force a host RATE_LIMITED rejection on track 1
+      await dj.service.handleCommand({
+        type: "addSongByUrlOrId",
+        input: "9bZkp7q19f0",
+      });
+      await vi.advanceTimersByTimeAsync(20);
+      (dj.service as any).guestLastEnqueueSentAtMs = null;
+
+      dj.listenApi.emit("quickAddPlaylist", { playlistId: "PL_retry_mix" });
+      await vi.advanceTimersByTimeAsync(20);
+
+      // Host rejected Track 1 with RATE_LIMITED; DJ did NOT fail the playlist and scheduled retry
+      expect(host.service.getUIState().room?.queue).toHaveLength(1);
+      expect((dj.service as any).guestStagedQueue).toHaveLength(3);
+
+      for (let i = 0; i < 4; i++) {
+        now += 1_150;
+        await vi.advanceTimersByTimeAsync(1_150);
+      }
+
+      expect(
+        host.service.getUIState().room?.queue.map((t) => t.title),
+      ).toEqual([
+        "Test Track",
+        "RetryMix Track 1",
+        "RetryMix Track 2",
+        "RetryMix Track 3",
+      ]);
+      expect(dj.service.getUIState().room?.noticeBanner).toBe(
+        "Added 3 songs from playlist",
+      );
+    });
+
+    it("stops cleanly on MAX_QUEUE_REACHED and aborts on demotion to Listener", async () => {
+      vi.useFakeTimers();
+      const hub = createFakeRelayHub();
+      let now = 30_000;
+
+      const djTracks = makePlaylistTracks("CappedMix", 5);
+      const host = createServiceHarness("HostAlice", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        disableDirectHost: true,
+        createRelayHostClient: hub.createRelayHostClient,
+      });
+      const dj = createServiceHarness("DJBob", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        createRelayTransport: hub.createRelayTransport,
+        onInvoke: (name) => {
+          if (name === "resolvePlaylistTracks") {
+            return { ok: true, title: "Capped Mix", tracks: djTracks };
+          }
+          return undefined;
+        },
+      });
+      cleanups.push(async () => {
+        dj.service.onTerminated();
+        host.service.onTerminated();
+      });
+
+      await host.service.createRoom({ displayName: "HostAlice" });
+      await host.service.handleCommand({
+        type: "addSongByUrlOrId",
+        input: "dQw4w9WgXcQ",
+      });
+      await dj.service.joinByUrl(host.service.getUIState().room!.inviteUrl!, {
+        displayName: "DJBob",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+
+      // Strict mode caps DJs at 3 queued tracks; wait for 30s cooldown steps to hit MAX_QUEUE_REACHED on track 4
+      await host.service.handleCommand({
+        type: "updateRoomSettings",
+        settings: { rateLimitPreset: "strict" },
+      });
+      await vi.advanceTimersByTimeAsync(50);
+
+      dj.listenApi.emit("quickAddPlaylist", { playlistId: "PL_capped" });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(host.service.getUIState().room?.queue).toHaveLength(1);
+
+      for (let i = 0; i < 3; i++) {
+        now += 30_150;
+        await vi.advanceTimersByTimeAsync(30_150);
+      }
+
+      // 3 tracks queued, 4th hit MAX_QUEUE_REACHED and cleared 5th
+      expect(host.service.getUIState().room?.queue).toHaveLength(3);
+      expect((dj.service as any).guestStagedQueue).toHaveLength(0);
+      expect(dj.service.getUIState().room?.noticeBanner).toContain(
+        "Added 3 songs from playlist",
+      );
+
+      // Now clear queue, switch to off mode, start a 5-track playlist, and demote DJBob after 1 track
+      await host.service.handleCommand({ type: "clearQueue" });
+      await host.service.handleCommand({
+        type: "updateRoomSettings",
+        settings: { rateLimitPreset: "off" },
+      });
+      now += 1_150;
+      await vi.advanceTimersByTimeAsync(1_150);
+
+      dj.listenApi.emit("quickAddPlaylist", { playlistId: "PL_demote" });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(host.service.getUIState().room?.queue).toHaveLength(1);
+
+      const djPeerId = host.service
+        .getUIState()
+        .room!.members.find((m) => m.displayName === "DJBob")!.peerId;
+      await host.service.handleCommand({
+        type: "moderateMember",
+        targetPeerId: djPeerId,
+        action: "make-listener",
+      });
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect((dj.service as any).guestStagedQueue).toHaveLength(0);
+      now += 3_000;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(host.service.getUIState().room?.queue).toHaveLength(1);
+    });
+
+    it("adapts strict -> off preset changes mid-playlist and cancels timers on leaveRoom", async () => {
+      vi.useFakeTimers();
+      const hub = createFakeRelayHub();
+      let now = 40_000;
+
+      const djTracks = makePlaylistTracks("AdaptMix", 4);
+      const host = createServiceHarness("HostAlice", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        disableDirectHost: true,
+        createRelayHostClient: hub.createRelayHostClient,
+      });
+      const dj = createServiceHarness("DJBob", {
+        signalingUrl: "wss://relay.example.com/ws",
+        nowMs: () => now,
+        createRelayTransport: hub.createRelayTransport,
+        onInvoke: (name) => {
+          if (name === "resolvePlaylistTracks") {
+            return { ok: true, title: "Adapt Mix", tracks: djTracks };
+          }
+          return undefined;
+        },
+      });
+      cleanups.push(async () => {
+        dj.service.onTerminated();
+        host.service.onTerminated();
+      });
+
+      await host.service.createRoom({ displayName: "HostAlice" });
+      await host.service.handleCommand({
+        type: "addSongByUrlOrId",
+        input: "dQw4w9WgXcQ",
+      });
+      await host.service.handleCommand({
+        type: "updateRoomSettings",
+        settings: { rateLimitPreset: "strict" },
+      });
+      await dj.service.joinByUrl(host.service.getUIState().room!.inviteUrl!, {
+        displayName: "DJBob",
+      });
+      await vi.advanceTimersByTimeAsync(250);
+
+      dj.listenApi.emit("quickAddPlaylist", { playlistId: "PL_strict_to_off" });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(host.service.getUIState().room?.queue).toHaveLength(1);
+
+      // Wait 2.5s in strict mode -> track 2 has not fired yet and no RATE_LIMITED error occurred
+      now += 2_500;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(host.service.getUIState().room?.queue).toHaveLength(1);
+      expect(dj.service.getUIState().room?.rateLimitReason).toBeNull();
+      expect(dj.service.getUIState().room?.rateLimitUntilMs).toBeNull();
+
+      // Switch preset from strict -> off: staging immediately adapts and finishes all 4 tracks
+      await host.service.handleCommand({
+        type: "updateRoomSettings",
+        settings: { rateLimitPreset: "off" },
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(host.service.getUIState().room?.queue).toHaveLength(2);
+
+      for (let i = 0; i < 2; i++) {
+        now += 1_100;
+        await vi.advanceTimersByTimeAsync(1_100);
+      }
+      expect(host.service.getUIState().room?.queue).toHaveLength(4);
+      expect(dj.service.getUIState().room?.noticeBanner).toBe(
+        "Added 4 songs from playlist",
+      );
+
+      // Start another playlist and leave room mid-staging -> cancels timers cleanly
+      await host.service.handleCommand({ type: "clearQueue" });
+      now += 1_200;
+      await vi.advanceTimersByTimeAsync(1_200);
+      dj.listenApi.emit("quickAddPlaylist", { playlistId: "PL_leave_mid" });
+      await vi.advanceTimersByTimeAsync(20);
+      expect((dj.service as any).guestStagedQueue.length).toBeGreaterThan(0);
+
+      await dj.service.handleCommand({ type: "leaveRoom" });
+      expect((dj.service as any).guestStagedQueue).toHaveLength(0);
+      expect((dj.service as any).guestStagedTimer).toBeNull();
+      expect((dj.service as any).guestStagedAckTimer).toBeNull();
+
+      now += 5_000;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(host.service.getUIState().room?.queue).toHaveLength(1);
+    });
+  });
+
+  it("persists persistentRoomEnabled=false across reload and unsubscribes configStore listener on onTerminated()", async () => {
+    const sharedConfigStore = createFakeConfigStore({ displayName: "PersistHost" });
+    const first = createServiceHarness("PersistHost", {
+      configStore: sharedConfigStore as any,
+    });
+
+    expect(first.service.getUIState().persistentRoomEnabled).toBe(true);
+    await first.service.handleCommand({
+      type: "setPersistentRoom",
+      enabled: false,
+    });
+    expect(first.service.getUIState().persistentRoomEnabled).toBe(false);
+    expect(sharedConfigStore.get("listenTogether.persistentRoomEnabled")).toBe(
+      false,
+    );
+
+    // Terminate first instance and verify configStore.onDidChange is unsubscribed
+    const broadcastsBefore = first.windowManager.broadcasts.length;
+    first.service.onTerminated();
+    sharedConfigStore.set("listenTogether.displayName", "MutatedAfterTerm");
+    expect(first.service.getUIState().displayName).toBe("PersistHost");
+    expect(first.windowManager.broadcasts.length).toBe(broadcastsBefore);
+
+    // Reload a fresh ListenTogetherService backed by the same configStore -> persistentRoomEnabled stays false
+    const reloaded = createServiceHarness("PersistHost", {
+      configStore: sharedConfigStore as any,
+    });
+    cleanups.push(() => reloaded.service.onTerminated());
+
+    expect(reloaded.service.getUIState().persistentRoomEnabled).toBe(false);
+    await reloaded.service.createRoom({ displayName: "PersistHost" });
+    const roomId1 = reloaded.service.getUIState().room?.roomId;
+    await reloaded.service.handleCommand({ type: "leaveRoom" });
+    await reloaded.service.createRoom({ displayName: "PersistHost" });
+    const roomId2 = reloaded.service.getUIState().room?.roomId;
+    expect(roomId1).toBeTruthy();
+    expect(roomId2).toBeTruthy();
+    expect(roomId2).not.toBe(roomId1);
+  });
+
+  it("populates rateLimitUntilMs on manual RATE_LIMITED rejection and clears it when cooldown expires", async () => {
+    vi.useFakeTimers();
+    const hub = createFakeRelayHub();
+    let now = 50_000;
+    const host = createServiceHarness("HostAlice", {
+      signalingUrl: "wss://relay.example.com/ws",
+      nowMs: () => now,
+      disableDirectHost: true,
+      createRelayHostClient: hub.createRelayHostClient,
+    });
+    const dj = createServiceHarness("DJBob", {
+      signalingUrl: "wss://relay.example.com/ws",
+      nowMs: () => now,
+      createRelayTransport: hub.createRelayTransport,
+    });
+    cleanups.push(async () => {
+      dj.service.onTerminated();
+      host.service.onTerminated();
+    });
+
+    await host.service.createRoom({
+      displayName: "HostAlice",
+    });
+    await host.service.handleCommand({
+      type: "updateRoomSettings",
+      settings: { rateLimitPreset: "strict" },
+    });
+    await host.service.handleCommand({
+      type: "addSongByUrlOrId",
+      input: "dQw4w9WgXcQ",
+    });
+    await dj.service.joinByUrl(host.service.getUIState().room!.inviteUrl!, {
+      displayName: "DJBob",
+    });
+    await vi.advanceTimersByTimeAsync(250);
+
+    await dj.service.handleCommand({
+      type: "addSongByUrlOrId",
+      input: "9bZkp7q19f0",
+    });
+    await vi.advanceTimersByTimeAsync(20);
+
+    // Second manual add 1s later hits strict 30s cooldown -> 29s remaining
+    now += 1_000;
+    await vi.advanceTimersByTimeAsync(1_000);
+    const rejectedAtMs = Date.now();
+    await dj.service.handleCommand({
+      type: "addSongByUrlOrId",
+      input: "3JZ_D3ELwOQ",
+    });
+    await vi.advanceTimersByTimeAsync(20);
+
+    const expectedUntil = rejectedAtMs + 29_000;
+    expect(dj.service.getUIState().room?.rateLimitUntilMs).toBe(expectedUntil);
+    expect(dj.service.getUIState().room?.rateLimitReason).toContain("29s");
+
+    now += 29_000;
+    await vi.advanceTimersByTimeAsync(28_980);
+    expect(dj.service.getUIState().room?.rateLimitUntilMs).toBeNull();
+    expect(dj.service.getUIState().room?.rateLimitReason).toBeNull();
+  });
+
+  it("GuestSessionController.detachConnectionForMigration handles encryptFrame vs send failures cleanly", async () => {
+    for (const failureMode of ["encrypt", "send"] as const) {
+      const host = createServiceHarness("HostOwner");
+      const guestLogs = createSpyLogger();
+      const guest = createServiceHarness("GuestMig", {
+        logger: guestLogs.logger,
+      });
+      cleanups.push(async () => {
+        guest.service.onTerminated();
+        host.service.onTerminated();
+      });
+
+      await host.service.createRoom({ displayName: "HostOwner" });
+      await guest.service.joinByUrl(host.service.getUIState().room!.inviteUrl!, {
+        displayName: "GuestMig",
+      });
+      await vi.waitFor(() => {
+        expect(host.service.getUIState().room?.members.length).toBe(2);
+      });
+
+      const guestCtrl = (guest.service as any).activeRole;
+      const oldConn = guestCtrl.guestConn as TransportConnection;
+      const oldSession = guestCtrl.guestSession;
+      expect(oldConn).toBeTruthy();
+      expect(oldSession).toBeTruthy();
+
+      const closeSpy = vi.spyOn(oldConn, "close");
+      const sendSpy = vi.spyOn(oldConn, "send");
+
+      // Stub host promotion so it returns a valid inviteUrl without racing real sockets
+      guestCtrl.deps.onMigratePromoteToHost = vi.fn(async () => ({
+        ok: true,
+        inviteUrl: "ytmd://listen#fake",
+        hostPubKeyB64: "new-host-pub",
+      }));
+
+      // Build a valid HOST_MIGRATION_PREPARE frame encrypted with the host->guest rxKey BEFORE corrupting txKey
+      const hostRole = (host.service as any).activeRole;
+      const guestPeer = Array.from(hostRole.hostPeers.values() as Iterable<any>)[0];
+      const prepFrame = encryptFrame(
+        guestPeer.session,
+        JSON.stringify({
+          type: "HOST_MIGRATION_PREPARE",
+          targetPeerId: guestCtrl.getSelfPeerId(),
+          reason: "promoted",
+          queueSnapshot: [],
+          initialPositionSec: 0,
+          settings: DEFAULT_ROOM_SETTINGS,
+          ownerPubKey: "owner-pub",
+        }),
+      );
+
+      if (failureMode === "encrypt") {
+        // Invalid txKey length causes encryptFrame to throw
+        oldSession.txKey = Buffer.alloc(1);
+      } else {
+        sendSpy.mockImplementation(() => {
+          throw new Error("send socket boom");
+        });
+      }
+
+      guestCtrl.handleGuestEncryptedFrame(prepFrame);
+      await vi.waitFor(() => {
+        expect(closeSpy).toHaveBeenCalledWith(1000, "Migrated to host");
+      });
+
+      // Connection and session were detached synchronously prior to promotion
+      expect(guestCtrl.guestConn).toBeNull();
+      expect(guestCtrl.guestSession).toBeNull();
+
+      if (failureMode === "encrypt") {
+        expect(sendSpy).not.toHaveBeenCalled();
+        expect(guestLogs.entries).toContainEqual(
+          expect.objectContaining({
+            level: "warn",
+            message: "Failed to encrypt HOST_MIGRATION_READY",
+          }),
+        );
+      } else {
+        expect(sendSpy).toHaveBeenCalledTimes(1);
+        expect(guestLogs.entries).toContainEqual(
+          expect.objectContaining({
+            level: "warn",
+            message: "Failed to send HOST_MIGRATION_READY",
+          }),
+        );
+      }
+    }
   });
 });

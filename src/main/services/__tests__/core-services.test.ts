@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DependencyConstructor } from "~shared/types";
@@ -94,7 +93,10 @@ import { ServiceCollection } from "../servicecollection";
 import { ServiceHost } from "../servicehost";
 import MemoryStore from "../memorystore";
 import StateManager from "../statemanager";
-import WatchDog, { WatchDogApplicationState } from "../watchdog";
+import WatchDog, {
+  SANITIZED_LOG_MARKER,
+  WatchDogApplicationState,
+} from "../watchdog";
 import ConfigStore from "../configstore";
 import AppWindowManager from "../windowmanager";
 import { getControlsIconPath, getIconPath, v1ConfigMigration } from "../../util";
@@ -295,6 +297,50 @@ describe("core services & utils", () => {
       mockLog.transports.file,
     );
     expect(String(redactedMsg.data[0])).toContain("[REDACTED]");
+
+    // WatchDog: SANITIZED_LOG_MARKER single-pass bypass + sensitive key redaction + linear URL redaction
+    const preSanitized = {
+      token: "kept-because-marked",
+      inviteUrl: "https://example.com/invite#kept",
+      [SANITIZED_LOG_MARKER]: true,
+    };
+    const nestedMixed = {
+      token: "raw-secret-token",
+      clientSlug: "usr_123456",
+      nested: preSanitized,
+      deep: { a: { b: { c: { d: { e: "too-deep" } } } } },
+    };
+    const mixedOut = hook(
+      { data: [preSanitized, nestedMixed] },
+      mockLog.transports.console,
+    );
+    expect(mixedOut.data[0]).toBe(preSanitized);
+    expect(mixedOut.data[1].token).toBe("[REDACTED]");
+    expect(mixedOut.data[1].clientSlug).toBe("[REDACTED]");
+    expect(mixedOut.data[1].nested).toBe(preSanitized);
+    expect(mixedOut.data[1].deep.a.b.c.d).toBe("[REDACTED]");
+
+    // Long multi-URL string redacts linearly without ReDoS
+    const longPath = "/seg".repeat(5000);
+    const startMs = performance.now();
+    const longRedacted = hook(
+      {
+        data: [
+          `first https://relay.example.com${longPath}?tok=abc second http://localhost:8080/path/sub`,
+        ],
+      },
+      mockLog.transports.file,
+    );
+    expect(performance.now() - startMs).toBeLessThan(200);
+    expect(longRedacted.data[0]).toBe(
+      "first https://relay.example.com/[REDACTED] second http://localhost:8080/[REDACTED]",
+    );
+
+    // Non-file/non-console transport bypasses sanitization
+    const rawExternal = { token: "unredacted" };
+    expect(
+      hook({ data: [rawExternal] }, { custom: true }).data[0],
+    ).toBe(rawExternal);
 
     const cbOk = vi.fn();
     const cbFail = vi.fn(() => {

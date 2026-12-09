@@ -20,6 +20,7 @@ import {
   verifyInviteEnvelope,
 } from "../crypto";
 import {
+  probeTailcatRoomStatus,
   raceTransports,
   resolveTailcatBinary,
   TailcatHostSidecar,
@@ -631,6 +632,60 @@ describe("tailcat transport & sidecar", () => {
       expect(redactLogUrl(`${url} ${tcToken}`)).toBe(
         "ytmd://l/[redacted] tc[REDACTED]",
       );
+    });
+  });
+
+  describe("Tailcat derpMapUrl SSRF protection", () => {
+    it("rejects SSRF and dangerous-scheme derpMapUrl in TailcatHostSidecar, TailcatWsTransport, and probeTailcatRoomStatus without spawning tailcat", async () => {
+      const dangerousUrls = [
+        "http://169.254.169.254/latest/meta-data",
+        "file:///etc/passwd",
+        "https://127.0.0.1/derp.json",
+        "https://[::1]/derp.json",
+        "https://10.0.0.1/derp.json",
+        "https://192.168.1.1/derp.json",
+        "https://100.64.0.1/derp.json",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://user:secret@derp.example.com/map.json",
+      ];
+
+      for (const badUrl of dangerousUrls) {
+        const spawnSpy = vi.fn(() => createFakeChild());
+        const sidecar = new TailcatHostSidecar({
+          binaryPath: "/mock/tailcat",
+          spawnFn: spawnSpy,
+        });
+        await expect(
+          sidecar.start({
+            localPort: 45123,
+            derpMapUrl: badUrl,
+          }),
+        ).rejects.toThrow(/Invalid Tailcat DERP map URL/i);
+        expect(spawnSpy).not.toHaveBeenCalled();
+
+        const transport = new TailcatWsTransport({
+          tcAddress: "tcValidCapabilityAddress12345",
+          remotePort: 47820,
+          derpMapUrl: badUrl,
+          binaryPath: "/mock/tailcat",
+          spawnFn: spawnSpy,
+          allocateLocalPort: async () => 45124,
+        });
+        await expect(transport.connect()).rejects.toThrow(
+          /Invalid Tailcat DERP map URL/i,
+        );
+        expect(spawnSpy).not.toHaveBeenCalled();
+
+        const probeRes = await probeTailcatRoomStatus({
+          tcAddress: "tcValidCapabilityAddress12345",
+          remotePort: 47820,
+          derpMapUrl: badUrl,
+          binaryPath: "/mock/tailcat",
+          spawnFn: spawnSpy,
+        });
+        expect(probeRes).toEqual({ online: false });
+        expect(spawnSpy).not.toHaveBeenCalled();
+      }
     });
   });
 });

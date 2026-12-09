@@ -42,11 +42,10 @@ const disableHardwareAcceleration = ref<boolean>(general.disableHardwareAccelera
 const hideToTrayOnClose = ref<boolean>(general.hideToTrayOnClose);
 const showNotificationOnSongChange = ref<boolean>(general.showNotificationOnSongChange);
 const startOnBoot = ref<boolean>(general.startOnBoot);
-const startMinimized = ref<boolean>(general.startMinimized);
 
 const alwaysShowVolumeSlider = ref<boolean>(appearance.alwaysShowVolumeSlider);
 const customCSSEnabled = ref<boolean>(appearance.customCSSEnabled);
-const customCSSPath = ref<string>(appearance.customCSSPath);
+const customCSSPath = ref<string>(appearance.customCSSPath ?? "");
 const zoom = ref<number>(appearance.zoom);
 const trayIconStyle = ref<number>(appearance.trayIconStyle);
 
@@ -56,9 +55,22 @@ const enableSpeakerFill = ref<boolean>(playback.enableSpeakerFill);
 const progressInTaskbar = ref<boolean>(playback.progressInTaskbar);
 const ratioVolume = ref<boolean>(playback.ratioVolume);
 
+async function parseAuthTokens(encrypted: string | null | undefined): Promise<AuthToken[]> {
+  if (!safeStorageAvailable.value || !encrypted) {
+    return [];
+  }
+  try {
+    const decrypted = await safeStorage.decryptString(encrypted);
+    const parsed: unknown = JSON.parse(decrypted);
+    return Array.isArray(parsed) ? (parsed as AuthToken[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 const companionServerEnabled = ref<boolean>(integrations.companionServerEnabled);
 const companionServerAuthTokens = ref<AuthToken[]>(
-  safeStorageAvailable.value ? (JSON.parse(await safeStorage.decryptString(integrations.companionServerAuthTokens)) ?? []) : []
+  await parseAuthTokens(integrations.companionServerAuthTokens)
 );
 const companionServerCORSWildcardEnabled = ref<boolean>(integrations.companionServerCORSWildcardEnabled);
 const discordPresenceEnabled = ref<boolean>(integrations.discordPresenceEnabled);
@@ -76,7 +88,7 @@ const shortcutVolumeMute = ref<string>(shortcuts.volumeMute);
 const shortcutToggleShuffle = ref<string>(shortcuts.toggleShuffle);
 const shortcutToggleRepeat = ref<string>(shortcuts.toggleRepeat);
 
-const lastFMSessionKey = ref<string>(lastFM.sessionKey);
+const lastFMSessionKey = ref<string | null>(lastFM.sessionKey);
 const scrobblePercent = ref<number>(lastFM.scrobblePercent);
 
 store.onDidAnyChange(async newState => {
@@ -84,11 +96,10 @@ store.onDidAnyChange(async newState => {
   hideToTrayOnClose.value = newState.general.hideToTrayOnClose;
   showNotificationOnSongChange.value = newState.general.showNotificationOnSongChange;
   startOnBoot.value = newState.general.startOnBoot;
-  startMinimized.value = newState.general.startMinimized;
 
   alwaysShowVolumeSlider.value = newState.appearance.alwaysShowVolumeSlider;
   customCSSEnabled.value = newState.appearance.customCSSEnabled;
-  customCSSPath.value = newState.appearance.customCSSPath;
+  customCSSPath.value = newState.appearance.customCSSPath ?? "";
   zoom.value = newState.appearance.zoom;
   trayIconStyle.value = newState.appearance.trayIconStyle;
 
@@ -99,9 +110,9 @@ store.onDidAnyChange(async newState => {
   ratioVolume.value = newState.playback.ratioVolume;
 
   companionServerEnabled.value = newState.integrations.companionServerEnabled;
-  companionServerAuthTokens.value = safeStorageAvailable.value
-    ? (JSON.parse(await safeStorage.decryptString(newState.integrations.companionServerAuthTokens)) ?? [])
-    : [];
+  companionServerAuthTokens.value = await parseAuthTokens(
+    newState.integrations.companionServerAuthTokens
+  );
   companionServerCORSWildcardEnabled.value = newState.integrations.companionServerCORSWildcardEnabled;
   discordPresenceEnabled.value = newState.integrations.discordPresenceEnabled;
   lastFMEnabled.value = newState.integrations.lastFMEnabled;
@@ -171,46 +182,11 @@ async function memorySettingsChanged() {
   memoryStore.set("companionServerAuthWindowEnabled", companionServerAuthWindowEnabled.value);
 }
 
-async function settingsChanged() {
-  store.set("general.hideToTrayOnClose", hideToTrayOnClose.value);
-  store.set("general.showNotificationOnSongChange", showNotificationOnSongChange.value);
-  store.set("general.startOnBoot", startOnBoot.value);
-  store.set("general.startMinimized", startMinimized.value);
-  store.set("general.disableHardwareAcceleration", disableHardwareAcceleration.value);
-
-  store.set("appearance.alwaysShowVolumeSlider", alwaysShowVolumeSlider.value);
-  store.set("appearance.customCSSEnabled", customCSSEnabled.value);
-  store.set("appearance.zoom", zoom.value);
-  store.set("appearance.trayIconStyle", trayIconStyle.value);
-
-  store.set("playback.continueWhereYouLeftOff", continueWhereYouLeftOff.value);
-  store.set("playback.continueWhereYouLeftOffPaused", continueWhereYouLeftOffPaused.value);
-  store.set("playback.progressInTaskbar", progressInTaskbar.value);
-  store.set("playback.enableSpeakerFill", enableSpeakerFill.value);
-  store.set("playback.ratioVolume", ratioVolume.value);
-
-  store.set("integrations.companionServerEnabled", companionServerEnabled.value);
-  store.set("integrations.companionServerCORSWildcardEnabled", companionServerCORSWildcardEnabled.value);
-  store.set("integrations.discordPresenceEnabled", discordPresenceEnabled.value);
-  store.set("integrations.lastFMEnabled", lastFMEnabled.value);
-  store.set("lastfm.scrobblePercent", scrobblePercent.value);
-  store.set("integrations.enhancedMediaServiceEnabled", enhancedMediaServiceEnabled.value);
-
-  store.set("shortcuts.playPause", shortcutPlayPause.value);
-  store.set("shortcuts.next", shortcutNext.value);
-  store.set("shortcuts.previous", shortcutPrevious.value);
-  store.set("shortcuts.thumbsUp", shortcutThumbsUp.value);
-  store.set("shortcuts.thumbsDown", shortcutThumbsDown.value);
-  store.set("shortcuts.volumeUp", shortcutVolumeUp.value);
-  store.set("shortcuts.volumeDown", shortcutVolumeDown.value);
-  store.set("shortcuts.volumeMute", shortcutVolumeMute.value);
-  store.set("shortcuts.toggleShuffle", shortcutToggleShuffle.value);
-  store.set("shortcuts.toggleRepeat", shortcutToggleRepeat.value);
-}
-
-async function settingChangedRequiresRestart() {
-  requiresRestart.value = true;
-  settingsChanged();
+function updateSetting(key: string, value: unknown, restartRequired = false) {
+  if (restartRequired) {
+    requiresRestart.value = true;
+  }
+  store.set(key, value);
 }
 
 async function settingChangedFile(event: Event) {
@@ -221,16 +197,21 @@ async function settingChangedFile(event: Event) {
     throw new Error("No setting specified in File Input");
   }
 
-  store.set(setting, target.files.length > 0 ? window.ytmd.getTrueFilePath(target.files[0]) : null);
+  store.set(
+    setting,
+    target.files && target.files.length > 0
+      ? window.ytmd.getTrueFilePath(target.files[0])
+      : null,
+  );
 
-  target.value = null;
+  target.value = "";
 }
 
 async function restartDiscordPresence() {
   discordPresenceEnabled.value = false;
-  await settingsChanged();
+  store.set("integrations.discordPresenceEnabled", false);
   discordPresenceEnabled.value = true;
-  await settingsChanged();
+  store.set("integrations.discordPresenceEnabled", true);
 }
 
 async function deleteCompanionAuthToken(appId: string) {
@@ -267,8 +248,8 @@ function checkForUpdates() {
 async function logoutLastFM() {
   store.set("lastfm.sessionKey", null);
   lastFMEnabled.value = false;
+  store.set("integrations.lastFMEnabled", false);
   lastFMSessionKey.value = null;
-  await settingsChanged();
 }
 
 function stepLastFMAuth() {
@@ -279,46 +260,71 @@ function stepLastFMAuth() {
 <template>
   <div class="settings-container">
     <div class="content-container">
-      <ul class="sidebar">
-        <li
-          :class="{ active: currentTab === 1 }"
+      <div
+        class="sidebar"
+        role="tablist"
+        aria-label="Settings"
+      >
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="currentTab === 1"
+          :class="{ 'sidebar-tab': true, active: currentTab === 1 }"
           @click="changeTab(1)"
         >
           <span class="material-symbols-outlined">settings_applications</span>General
-        </li>
-        <li
-          :class="{ active: currentTab === 2 }"
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="currentTab === 2"
+          :class="{ 'sidebar-tab': true, active: currentTab === 2 }"
           @click="changeTab(2)"
         >
           <span class="material-symbols-outlined">brush</span>Appearance
-        </li>
-        <li
-          :class="{ active: currentTab === 3 }"
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="currentTab === 3"
+          :class="{ 'sidebar-tab': true, active: currentTab === 3 }"
           @click="changeTab(3)"
         >
           <span class="material-symbols-outlined">music_note</span>Playback
-        </li>
-        <li
-          :class="{ active: currentTab === 4 }"
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="currentTab === 4"
+          :class="{ 'sidebar-tab': true, active: currentTab === 4 }"
           @click="changeTab(4)"
         >
           <span class="material-symbols-outlined">wifi_tethering</span>Integrations
-        </li>
-        <li
-          :class="{ active: currentTab === 5 }"
+        </button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="currentTab === 5"
+          :class="{ 'sidebar-tab': true, active: currentTab === 5 }"
           @click="changeTab(5)"
         >
           <span class="material-symbols-outlined">keyboard</span>Shortcuts
-        </li>
+        </button>
         <span class="push" />
-        <li
-          :class="{ active: currentTab === 99 }"
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="currentTab === 99"
+          :class="{ 'sidebar-tab': true, active: currentTab === 99 }"
           @click="changeTab(99)"
         >
           <span class="material-symbols-outlined">info</span>About
-        </li>
-      </ul>
-      <div class="content">
+        </button>
+      </div>
+      <div
+        class="content"
+        role="tabpanel"
+      >
         <div
           v-if="requiresRestart"
           class="restart-banner"
@@ -342,30 +348,26 @@ function stepLastFMAuth() {
             v-model="hideToTrayOnClose"
             type="checkbox"
             name="Hide to tray on close"
-            @change="settingsChanged"
+            @change="updateSetting('general.hideToTrayOnClose', hideToTrayOnClose)"
           />
           <YTMDSetting
             v-model="showNotificationOnSongChange"
             type="checkbox"
             name="Show notification on song change"
-            @change="settingsChanged"
+            @change="updateSetting('general.showNotificationOnSongChange', showNotificationOnSongChange)"
           />
           <YTMDSetting
             v-model="startOnBoot"
             type="checkbox"
             name="Start on boot"
-            @change="settingsChanged"
+            @change="updateSetting('general.startOnBoot', startOnBoot)"
           />
-          <!--<div class="setting">
-            <p>Start minimized</p>
-            <input v-model="startMinimized" @change="settingsChanged" class="toggle" type="checkbox" />
-          </div>-->
           <YTMDSetting
             v-model="disableHardwareAcceleration"
             type="checkbox"
             restart-required
             name="Disable hardware acceleration"
-            @change="settingChangedRequiresRestart"
+            @change="updateSetting('general.disableHardwareAcceleration', disableHardwareAcceleration, true)"
           />
         </div>
 
@@ -378,13 +380,13 @@ function stepLastFMAuth() {
             type="checkbox"
             name="Always show volume slider"
             description="This feature only works on the old player bar and may not work for you"
-            @change="settingsChanged"
+            @change="updateSetting('appearance.alwaysShowVolumeSlider', alwaysShowVolumeSlider)"
           />
           <YTMDSetting
             v-model="customCSSEnabled"
             type="checkbox"
             name="Custom CSS"
-            @change="settingsChanged"
+            @change="updateSetting('appearance.customCSSEnabled', customCSSEnabled)"
           />
           <YTMDSetting
             v-if="customCSSEnabled"
@@ -403,7 +405,7 @@ function stepLastFMAuth() {
             min="30"
             step="10"
             name="Zoom"
-            @change="settingsChanged"
+            @change="updateSetting('appearance.zoom', zoom)"
           />
           <YTMDSetting
             v-if="isLinux"
@@ -411,7 +413,7 @@ function stepLastFMAuth() {
             :options-map="{ [TrayIconStyle.Auto]: 'Auto', [TrayIconStyle.White]: 'White', [TrayIconStyle.Black]: 'Black' }"
             type="select"
             name="Tray icon style"
-            @change="settingsChanged"
+            @change="updateSetting('appearance.trayIconStyle', trayIconStyle)"
           />
         </div>
 
@@ -424,7 +426,7 @@ function stepLastFMAuth() {
             name="Continue where you left off"
             description="If you're signed in this feature can be turned off"
             type="checkbox"
-            @change="settingsChanged"
+            @change="updateSetting('playback.continueWhereYouLeftOff', continueWhereYouLeftOff)"
           />
           <YTMDSetting
             v-if="continueWhereYouLeftOff"
@@ -432,26 +434,26 @@ function stepLastFMAuth() {
             type="checkbox"
             indented
             name="Pause on application launch"
-            @change="settingsChanged"
+            @change="updateSetting('playback.continueWhereYouLeftOffPaused', continueWhereYouLeftOffPaused)"
           />
           <YTMDSetting
             v-model="progressInTaskbar"
             type="checkbox"
             name="Show track progress on taskbar"
-            @change="settingsChanged"
+            @change="updateSetting('playback.progressInTaskbar', progressInTaskbar)"
           />
           <YTMDSetting
             v-model="enableSpeakerFill"
             type="checkbox"
             restart-required
             name="Enable speaker fill"
-            @change="settingChangedRequiresRestart"
+            @change="updateSetting('playback.enableSpeakerFill', enableSpeakerFill, true)"
           />
           <YTMDSetting
             v-model="ratioVolume"
             type="checkbox"
             name="Ratio volume"
-            @change="settingsChanged"
+            @change="updateSetting('playback.ratioVolume', ratioVolume)"
           />
         </div>
 
@@ -465,7 +467,7 @@ function stepLastFMAuth() {
             name="Companion server"
             :disabled="!safeStorageAvailable"
             disabled-message="This integration cannot be enabled due to safeStorage being unavailable"
-            @change="settingsChanged"
+            @change="updateSetting('integrations.companionServerEnabled', companionServerEnabled)"
           />
           <YTMDSetting
             v-if="companionServerEnabled && safeStorageAvailable"
@@ -474,7 +476,7 @@ function stepLastFMAuth() {
             indented
             name="Allow browser communication"
             description="This setting could be dangerous as it allows any website you visit to communicate with the companion server"
-            @change="settingsChanged"
+            @change="updateSetting('integrations.companionServerCORSWildcardEnabled', companionServerCORSWildcardEnabled)"
           />
           <YTMDSetting
             v-if="companionServerEnabled && safeStorageAvailable"
@@ -492,7 +494,6 @@ function stepLastFMAuth() {
             indented
             name="Authorized companions"
             description="This is a list of companions that currently have access to the companion server"
-            @change="settingsChanged"
           >
             <table class="authorized-companions-table">
               <thead>
@@ -530,14 +531,14 @@ function stepLastFMAuth() {
               v-if="companionServerAuthTokens.length === 0"
               class="no-authorized-companions"
             >
-              <td>No authorized companions</td>
+              No authorized companions
             </div>
           </YTMDSetting>
           <YTMDSetting
             v-model="discordPresenceEnabled"
             type="checkbox"
             name="Discord rich presence"
-            @change="settingsChanged"
+            @change="updateSetting('integrations.discordPresenceEnabled', discordPresenceEnabled)"
           />
           <div
             v-if="discordPresenceEnabled && discordPresenceConnectionFailed"
@@ -556,7 +557,7 @@ function stepLastFMAuth() {
             name="Last.fm scrobbling"
             :disabled="!safeStorageAvailable"
             disabled-message="This integration cannot be enabled due to safeStorage being unavailable"
-            @change="settingsChanged"
+            @change="updateSetting('integrations.lastFMEnabled', lastFMEnabled)"
           />
           <div
             v-if="lastFMEnabled"
@@ -607,14 +608,14 @@ function stepLastFMAuth() {
           <YTMDSetting
             v-if="lastFMEnabled"
             v-model="scrobblePercent"
-            class="settings indented"
+            indented
             type="range"
             name="Scrobble percent"
             description="Determines when a song is scrobbled"
             min="50"
             max="95"
             step="5"
-            @change="settingsChanged"
+            @change="updateSetting('lastfm.scrobblePercent', scrobblePercent)"
           />
           <YTMDSetting
             v-model="enhancedMediaServiceEnabled"
@@ -625,7 +626,7 @@ function stepLastFMAuth() {
             :disabled="isDarwin"
             disabled-message="This integration is not available on your platform"
             beta
-            @change="settingChangedRequiresRestart"
+            @change="updateSetting('integrations.enhancedMediaServiceEnabled', enhancedMediaServiceEnabled, true)"
           />
         </div>
 
@@ -643,7 +644,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutPlayPause"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.playPause', shortcutPlayPause)"
             />
           </div>
           <div class="setting">
@@ -656,7 +657,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutNext"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.next', shortcutNext)"
             />
           </div>
           <div class="setting">
@@ -669,7 +670,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutPrevious"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.previous', shortcutPrevious)"
             />
           </div>
           <div class="setting">
@@ -682,7 +683,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutThumbsUp"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.thumbsUp', shortcutThumbsUp)"
             />
           </div>
           <div class="setting">
@@ -695,7 +696,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutThumbsDown"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.thumbsDown', shortcutThumbsDown)"
             />
           </div>
           <div class="setting">
@@ -708,7 +709,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutVolumeUp"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.volumeUp', shortcutVolumeUp)"
             />
           </div>
           <div class="setting">
@@ -721,7 +722,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutVolumeDown"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.volumeDown', shortcutVolumeDown)"
             />
           </div>
           <div class="setting">
@@ -734,7 +735,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutVolumeMute"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.volumeMute', shortcutVolumeMute)"
             />
           </div>
           <div class="setting">
@@ -747,7 +748,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutToggleShuffle"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.toggleShuffle', shortcutToggleShuffle)"
             />
           </div>
           <div class="setting">
@@ -760,7 +761,7 @@ function stepLastFMAuth() {
             </p>
             <KeybindInput
               v-model="shortcutToggleRepeat"
-              @change="settingsChanged"
+              @change="updateSetting('shortcuts.toggleRepeat', shortcutToggleRepeat)"
             />
           </div>
         </div>
@@ -883,7 +884,6 @@ function stepLastFMAuth() {
 .sidebar {
   width: 25%;
   min-width: 25%;
-  list-style-type: none;
   margin: unset;
   padding: unset;
   height: 100%;
@@ -892,34 +892,44 @@ function stepLastFMAuth() {
   flex-direction: column;
 }
 
-.sidebar li {
+.sidebar .sidebar-tab {
   display: flex;
   align-items: center;
+  width: 100%;
+  margin: 0;
+  border-radius: 0;
   padding: 16px;
   cursor: pointer;
   color: #bbbbbb;
+  background-color: transparent;
+  border: none;
+  font-family: inherit;
+  font-size: inherit;
+  text-align: left;
 }
 
-.sidebar li .material-symbols-outlined {
+.sidebar .sidebar-tab .material-symbols-outlined {
   font-size: 28px;
   font-variation-settings:
     "FILL" 0,
     "wght" 100,
     "GRAD" 0,
     "opsz" 28;
+  margin-right: 8px;
 }
 
-.sidebar li:hover {
+.sidebar .sidebar-tab:hover {
   background-color: #111111;
 }
 
-.sidebar li.active {
+.sidebar .sidebar-tab.active {
   background-color: #212121;
   color: #eeeeee;
 }
 
-.sidebar li .material-symbols-outlined {
-  margin-right: 8px;
+.sidebar .sidebar-tab:focus-visible {
+  outline: 2px solid #f44336;
+  outline-offset: -2px;
 }
 
 .sidebar .push {

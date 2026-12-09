@@ -90,10 +90,13 @@ export function parseYtmdProtocolUrl(
     }
     const videoId = segments[0];
     const playlistId = segments[1];
-    if (!videoId || !/^[A-Za-z0-9_-]+$/.test(videoId)) {
+    if (!videoId || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
       return null;
     }
-    if (playlistId !== undefined && !/^[A-Za-z0-9_-]+$/.test(playlistId)) {
+    if (
+      playlistId !== undefined &&
+      (playlistId.length > 128 || !/^[A-Za-z0-9_-]+$/.test(playlistId))
+    ) {
       return null;
     }
     return {
@@ -297,7 +300,15 @@ export default class ProtocolManager extends Service {
   }
 
   private async handleYTMDAppProtocol(req: Request) {
-    const { host, pathname } = new URL(req.url);
+    let host: string;
+    let pathname: string;
+    try {
+      ({ host, pathname } = new URL(req.url));
+    } catch {
+      return new Response(null, {
+        status: 400,
+      });
+    }
     const rendererBaseDir = app.isPackaged
       ? path.resolve(process.resourcesPath, "app.asar/.vite/renderer")
       : path.resolve(__dirname, "../renderer");

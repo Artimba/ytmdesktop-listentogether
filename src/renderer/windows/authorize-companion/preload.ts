@@ -4,14 +4,20 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { WindowsEventArguments } from "~shared/types";
 
-const requestId = process.argv[process.argv.length - 3];
-const appName = process.argv[process.argv.length - 2];
-const code = process.argv[process.argv.length - 1];
+const requestId = process.argv[process.argv.length - 1];
+
+let initDataPromise: Promise<{ appName: string; code: string }> | null = null;
+function getInitData(): Promise<{ appName: string; code: string }> {
+  if (!initDataPromise) {
+    initDataPromise = ipcRenderer.invoke(`companionAuthorization:init:${requestId}`);
+  }
+  return initDataPromise;
+}
 
 contextBridge.exposeInMainWorld("ytmd", {
   sendResult: (result: boolean) => ipcRenderer.send(`companionAuthorization:result:${requestId}`, result),
-  getAppName: async () => appName,
-  getCode: async () => code,
+  getAppName: async () => (await getInitData()).appName,
+  getCode: async () => (await getInitData()).code,
   minimizeWindow: () => ipcRenderer.send(`companionWindow:minimize:${requestId}`),
   maximizeWindow: () => ipcRenderer.send(`companionWindow:maximize:${requestId}`),
   restoreWindow: () => ipcRenderer.send(`companionWindow:restore:${requestId}`),

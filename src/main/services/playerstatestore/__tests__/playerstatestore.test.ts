@@ -88,13 +88,15 @@ describe("PlayerStateStore", () => {
     };
   }
 
-  it("stamps progressCapturedAtMs monotonically on updateVideoProgress", () => {
+  it("stamps progressCapturedAtMs monotonically and emits lightweight progress-changed without full stateChanged broadcasts", () => {
     let currentTime = 100;
-    const { store, stateManager, miniplayerWindow } = createStore({
+    const { store, stateManager, mainWindow, miniplayerWindow } = createStore({
       now: () => currentTime,
     });
     const onStateChanged = vi.fn();
+    const onProgressChanged = vi.fn();
     store.on("state-changed", onStateChanged);
+    store.on("progress-changed", onProgressChanged);
 
     store.updateVideoProgress(12.5);
     const first = store.getState();
@@ -110,15 +112,42 @@ describe("PlayerStateStore", () => {
       first.progressCapturedAtMs,
     );
 
-    expect(onStateChanged).toHaveBeenCalledTimes(2);
-    expect(stateManager.updateState).toHaveBeenCalledWith({
-      lastVideoId: "",
-      lastPlaylistId: "",
+    expect(onProgressChanged).toHaveBeenCalledTimes(2);
+    expect(onProgressChanged).toHaveBeenNthCalledWith(1, {
+      videoProgress: 12.5,
+      progressCapturedAtMs: 100,
+      videoId: null,
     });
-    expect(miniplayerWindow.ipcBroadcast).toHaveBeenCalledWith(
-      "playerStateStore:stateChanged",
-      second,
+    expect(onProgressChanged).toHaveBeenNthCalledWith(2, {
+      videoProgress: 15.25,
+      progressCapturedAtMs: 275,
+      videoId: null,
+    });
+    expect(miniplayerWindow.ipcBroadcast).toHaveBeenCalledTimes(2);
+    expect(miniplayerWindow.ipcBroadcast).toHaveBeenNthCalledWith(
+      1,
+      "playerStateStore:progressChanged",
+      {
+        videoProgress: 12.5,
+        progressCapturedAtMs: 100,
+        videoId: null,
+      },
     );
+    expect(miniplayerWindow.ipcBroadcast).toHaveBeenNthCalledWith(
+      2,
+      "playerStateStore:progressChanged",
+      {
+        videoProgress: 15.25,
+        progressCapturedAtMs: 275,
+        videoId: null,
+      },
+    );
+
+    // Must NOT trigger redundant full stateChanged, setTitle, or stateManager.updateState broadcasts
+    expect(onStateChanged).not.toHaveBeenCalled();
+    expect(mainWindow.setTitle).not.toHaveBeenCalled();
+    expect(miniplayerWindow.setTitle).not.toHaveBeenCalled();
+    expect(stateManager.updateState).not.toHaveBeenCalled();
   });
 
   it("emits PlayerSignal.TrackEnded and PlayerSignal.NewPlayback and ignores unknown signals", () => {
@@ -290,5 +319,51 @@ describe("PlayerStateStore", () => {
     expect(updated.videoDetails?.likeStatus).toBe(LikeStatus.Dislike);
     expect(updated.queue?.repeatMode).toBe(RepeatMode.All);
     expect(updated.queue?.selectedItemIndex).toBe(0);
+  });
+
+  it("includes videoId in progress-changed and deduplicates unchanged titles and persisted state", () => {
+    const { store, stateManager, mainWindow, miniplayerWindow } = createStore({
+      now: () => 900,
+    });
+    const onProgressChanged = vi.fn();
+    store.on("progress-changed", onProgressChanged);
+
+    store.updateVideoDetails(
+      {
+        album: "Album",
+        author: "Artist",
+        channelId: "ch-1",
+        lengthSeconds: "180",
+        thumbnail: { thumbnails: [] },
+        title: "Song Title",
+        videoId: "vid-1",
+        isLive: false,
+        musicVideoType: "MUSIC_VIDEO_TYPE_ATV",
+      },
+      "pl-1",
+      null,
+      "INDIFFERENT",
+      true,
+    );
+    expect(mainWindow.setTitle).toHaveBeenCalledTimes(1);
+    expect(miniplayerWindow.setTitle).toHaveBeenCalledTimes(1);
+    expect(stateManager.updateState).toHaveBeenCalledTimes(1);
+    expect(stateManager.updateState).toHaveBeenCalledWith({
+      lastVideoId: "vid-1",
+      lastPlaylistId: "pl-1",
+    });
+
+    // Subsequent updateVideoState emits stateChanged but skips duplicate title & stateManager writes
+    store.updateVideoState(1);
+    expect(mainWindow.setTitle).toHaveBeenCalledTimes(1);
+    expect(miniplayerWindow.setTitle).toHaveBeenCalledTimes(1);
+    expect(stateManager.updateState).toHaveBeenCalledTimes(1);
+
+    store.updateVideoProgress(42);
+    expect(onProgressChanged).toHaveBeenCalledWith({
+      videoProgress: 42,
+      progressCapturedAtMs: 900,
+      videoId: "vid-1",
+    });
   });
 });

@@ -1,41 +1,9 @@
 import ytmhook from "./ytmhook";
 import protectedapimanager from "./protectedapimanager";
-
-function getLikeStatus() {
-  try {
-    const ytmStore = ytmhook.ytmStateStore.store;
-    const state = ytmStore.getState();
-
-    let status = "INDIFFERENT";
-    if (
-      state.playerPage &&
-      state.playerPage.playerOverlay &&
-      state.playerPage.playerOverlay.playerOverlayRenderer
-    ) {
-      if (state.playerPage.playerOverlay.playerOverlayRenderer.actions) {
-        status =
-          state.playerPage.playerOverlay.playerOverlayRenderer.actions[0]
-            .likeButtonRenderer.likeStatus;
-      } else if (
-        state.playerPage.playerOverlay.playerOverlayRenderer.videoActionBar
-      ) {
-        // New player bar
-        const actionBar =
-          state.playerPage.playerOverlay.playerOverlayRenderer.videoActionBar;
-        const viewModel =
-          actionBar.videoActionBarViewModel.buttons[0].buttonViewModel
-            .segmentedLikeDislikeButtonViewModel;
-        status =
-          viewModel.likeButtonViewModel.likeButtonViewModel.likeStatusEntity
-            .likeStatus;
-      }
-    }
-    return status;
-  } catch (err) {
-    console.error("[ytmd-err(getLikeStatus)]", err);
-    return null;
-  }
-}
+import {
+  getYtmLikeStatus,
+  unwrapPlaylistPanelVideoRenderer,
+} from "./setup/ytm-actions";
 
 async function remapThumbnailsToDataUrl(thumbnails: any[]) {
   for (const thumbnail of thumbnails) {
@@ -194,27 +162,27 @@ function getSelectedQueueItem(state: any) {
   const items = state?.queue?.items;
   if (!Array.isArray(items)) return null;
 
-  const selectedItem = items.find((item) => {
-    return (
-      item.playlistPanelVideoRenderer?.selected ??
-      item.playlistPanelVideoWrapperRenderer?.primaryRenderer
-        ?.playlistPanelVideoRenderer?.selected
-    );
-  });
-  return (
-    selectedItem?.playlistPanelVideoRenderer ??
-    selectedItem?.playlistPanelVideoWrapperRenderer?.primaryRenderer
-      ?.playlistPanelVideoRenderer ??
-    null
-  );
+  for (const item of items) {
+    const renderer = unwrapPlaylistPanelVideoRenderer(item);
+    if (renderer?.selected) {
+      return renderer as any;
+    }
+  }
+  return null;
 }
 
 export default function init() {
   const playerStateApi = protectedapimanager.createOrGetAPI("PlayerState");
   const ytmStore = ytmhook.ytmStateStore.store;
-  //const playerBar = ytmhook.ytmPlayerController;
   const playerApi = ytmhook.ytmPlayerController.playerApi;
   const lifecycle = createTrackLifecycleTracker();
+
+  let hasSentStoreState = false;
+  let lastSentQueue: unknown = undefined;
+  let lastSentLikeStatus: unknown = undefined;
+  let lastSentVolume: unknown = undefined;
+  let lastSentMuted: unknown = undefined;
+  let lastSentAdPlaying: unknown = undefined;
 
   function getCurrentVideoId(): string | null {
     return (
@@ -224,40 +192,34 @@ export default function init() {
     );
   }
 
-  async function sendStoreState() {
-    // We don't want to see everything in the store as there can be some sensitive data so we only send what's necessary to operate
+  function sendStoreState(force = false) {
+    // Only forward the store slices required by the main process
     const state = ytmStore.getState();
 
     const videoId = playerApi.getPlayerResponse()?.videoDetails?.videoId;
-    const defaultLikeStatus = getLikeStatus() ?? "UNKNOWN";
-    const storeLikeStatus = state.likeStatus.videos[videoId];
+    const likeStatus = getYtmLikeStatus(state, videoId) ?? "UNKNOWN";
+    const volume = state?.player?.volume;
+    const adPlaying = state?.player?.adPlaying;
+    const muted = state?.player?.muted;
 
-    const likeStatus = storeLikeStatus
-      ? state.likeStatus.videos[videoId]
-      : defaultLikeStatus;
-    const volume = state.player.volume;
-    const adPlaying = state.player.adPlaying;
-    const muted = state.player.muted;
-
-    // This feature which can remap queue item thumbnails into data url is extremely intensive both memory and for companion api responses
-    //
-    // We opt for a tradeoff below of just remapping the currently playing videos thumbnails to data url
-    /*
-    const queue = structuredClone(state.queue);
-    // Check if offline then convert the thumbnail url by requesting it
-    const networkStatusManager = window["yt"]?.networkStatusManager?.instance?.sharedNetworkStatusManager;
-    if (networkStatusManager && !networkStatusManager.isNetworkAvailable()) {
-      for (const item of queue.items) {
-        let playlistPanelVideoRenderer;
-        if (item.playlistPanelVideoRenderer) {
-          playlistPanelVideoRenderer = item.playlistPanelVideoRenderer;
-        } else if (item.playlistPanelVideoWrapperRenderer) {
-          playlistPanelVideoRenderer = item.playlistPanelVideoWrapperRenderer.primaryRenderer.playlistPanelVideoRenderer
-        }
-        await remapThumbnailsToDataUrl(playlistPanelVideoRenderer.thumbnail?.thumbnails ?? []);
-      }
+    if (
+      !force &&
+      hasSentStoreState &&
+      state?.queue === lastSentQueue &&
+      likeStatus === lastSentLikeStatus &&
+      volume === lastSentVolume &&
+      muted === lastSentMuted &&
+      adPlaying === lastSentAdPlaying
+    ) {
+      return;
     }
-    */
+
+    hasSentStoreState = true;
+    lastSentQueue = state?.queue;
+    lastSentLikeStatus = likeStatus;
+    lastSentVolume = volume;
+    lastSentMuted = muted;
+    lastSentAdPlaying = adPlaying;
 
     playerStateApi.postMessage(
       "updateFromStore",
@@ -320,12 +282,7 @@ export default function init() {
       }
     }
 
-    const defaultLikeStatus = getLikeStatus() ?? "UNKNOWN";
-    const storeLikeStatus = state.likeStatus.videos[videoDetails.videoId];
-
-    const likeStatus = storeLikeStatus
-      ? state.likeStatus.videos[videoDetails.videoId]
-      : defaultLikeStatus;
+    const likeStatus = getYtmLikeStatus(state, videoDetails.videoId) ?? "UNKNOWN";
 
     // Check if offline then convert the thumbnail url to data url if possible
     //
@@ -348,7 +305,7 @@ export default function init() {
   }
 
   function hydrateApplicationState() {
-    sendStoreState();
+    sendStoreState(true);
 
     const progressState = playerApi.getProgressState();
     playerStateApi.postMessage("updateVideoProgress", progressState.current);
@@ -454,16 +411,25 @@ export default function init() {
   }
 }
 
-export async function waitForYTMPlayerApiReady() {
+const PLAYER_API_READY_TIMEOUT_MS = 30_000;
+
+export async function waitForYTMPlayerApiReady(
+  timeoutMs: number = PLAYER_API_READY_TIMEOUT_MS,
+) {
   const playerApi = ytmhook.ytmPlayerController.playerApi;
+  if (playerApi.isReady()) return;
 
-  await new Promise<void>((resolve) => {
-    const interval = setInterval(async () => {
-      const playerApiReady: boolean = playerApi.isReady();
-
-      if (playerApiReady) {
+  await new Promise<void>((resolve, reject) => {
+    const startMs = Date.now();
+    const interval = setInterval(() => {
+      if (playerApi.isReady()) {
         clearInterval(interval);
         resolve();
+        return;
+      }
+      if (Date.now() - startMs >= timeoutMs) {
+        clearInterval(interval);
+        reject(new Error("Timed out waiting for YTM playerApi to become ready"));
       }
     }, 250);
   });

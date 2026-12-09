@@ -1,4 +1,11 @@
 import ytmhook from "../ytmhook";
+import {
+  dispatchClosePopups,
+  dispatchOpenPopup,
+  dispatchServiceRequest,
+} from "./ytm-actions";
+
+const WAIT_FOR_ELEMENT_TIMEOUT_MS = 10_000;
 
 export function overrideHistoryButtonDisplay() {
   const historyButton = document.querySelector<HTMLElement>(
@@ -11,33 +18,60 @@ export function overrideHistoryButtonDisplay() {
     );
 }
 
-export async function hideChromecastButton() {
+export function hideChromecastButton(): { cleanup: () => void } {
   const ytmStore = ytmhook.ytmStateStore.store;
 
   ytmStore.dispatch({ type: "SET_CAST_AVAILABLE", payload: false });
-  // YTM has independent code which sets the cast available so we're subscribing to ensure it's overriden if they do later call it
-  ytmStore.subscribe(() => {
+  // YTM has independent code which sets castAvailable, so subscribe to override any later updates
+  const unsubscribe = ytmStore.subscribe(() => {
     try {
-      const ytmStore = ytmhook.ytmStateStore.store;
-      if (ytmStore.getState().castStatus.castAvailable) {
-        ytmStore.dispatch({ type: "SET_CAST_AVAILABLE", payload: false });
+      const store = ytmhook.ytmStateStore.store;
+      if (store.getState()?.castStatus?.castAvailable) {
+        store.dispatch({ type: "SET_CAST_AVAILABLE", payload: false });
       }
     } catch (err) {
       console.error("[ytmd-err(hideChromecastButton)]", err);
     }
   });
+
+  return {
+    cleanup: () => {
+      if (typeof unsubscribe === "function") {
+        unsubscribe();
+      }
+    },
+  };
 }
 
-export async function createAdditionalPlayerBarControls() {
+function buildSleepTimerMenuItem(
+  time: number,
+  label: string,
+  iconType: "CLOCK" | "DELETE" = "CLOCK",
+) {
+  return {
+    menuServiceItemRenderer: {
+      icon: { iconType },
+      serviceEndpoint: {
+        ytmdSleepTimerServiceEndpoint: { time },
+      },
+      text: {
+        runs: [{ text: label }],
+      },
+    },
+  };
+}
+
+export function createAdditionalPlayerBarControls(): { cleanup: () => void } {
   const ytmStore = ytmhook.ytmStateStore.store;
   const playerApi = ytmhook.ytmPlayerController.playerApi;
 
-  let currentVideoId = "";
+  let currentVideoId =
+    playerApi.getPlayerResponse?.()?.videoDetails?.videoId ?? "";
 
   let libraryFeedbackDefaultToken = "";
   let libraryFeedbackToggledToken = "";
 
-  let sleepTimerTimeout: NodeJS.Timeout | null = null;
+  let sleepTimerTimeout: ReturnType<typeof setTimeout> | null = null;
 
   const libraryButton = document.createElement("yt-button-shape") as any;
   libraryButton.classList.add("ytmd-player-bar-control");
@@ -46,39 +80,17 @@ export async function createAdditionalPlayerBarControls() {
     focused: false,
     iconPosition: "icon-only",
     onTap: function () {
-      const closePopupEvent = {
-        bubbles: true,
-        cancelable: false,
-        composed: true,
-        detail: {
-          actionName: "yt-close-popups-action",
-          args: [["ytmusic-menu-popup-renderer"]],
-          optionalAction: false,
-          returnValue: [],
+      dispatchClosePopups(["ytmusic-menu-popup-renderer"], libraryButton);
+      void dispatchServiceRequest(
+        {
+          feedbackEndpoint: {
+            feedbackToken: libraryButtonData.toggled
+              ? libraryFeedbackToggledToken
+              : libraryFeedbackDefaultToken,
+          },
         },
-      };
-      const feedbackEvent = {
-        bubbles: true,
-        cancelable: false,
-        composed: true,
-        detail: {
-          actionName: "yt-service-request",
-          args: [
-            this,
-            {
-              feedbackEndpoint: {
-                feedbackToken: libraryButtonData.toggled
-                  ? libraryFeedbackToggledToken
-                  : libraryFeedbackDefaultToken,
-              },
-            },
-          ],
-          optionalAction: false,
-          returnValue: [],
-        },
-      };
-      this.dispatchEvent(new CustomEvent("yt-action", closePopupEvent));
-      this.dispatchEvent(new CustomEvent("yt-action", feedbackEvent));
+        { target: libraryButton, awaitResponse: false },
+      );
       ytmhook.ytmStateStore.store.dispatch({
         type: "SET_FEEDBACK_TOGGLE_STATE",
         payload: {
@@ -86,7 +98,7 @@ export async function createAdditionalPlayerBarControls() {
           isToggled: !libraryButtonData.toggled,
         },
       });
-    }.bind(libraryButton),
+    },
     style: "mono",
     toggled: false,
     toggleable: true,
@@ -108,71 +120,26 @@ export async function createAdditionalPlayerBarControls() {
     focused: false,
     iconPosition: "icon-only",
     onTap: function () {
-      const closePopupEvent = {
-        bubbles: true,
-        cancelable: false,
-        composed: true,
-        detail: {
-          actionName: "yt-close-popups-action",
-          args: [["ytmusic-menu-popup-renderer"]],
-          optionalAction: false,
-          returnValue: [],
+      dispatchClosePopups(["ytmusic-menu-popup-renderer"], playlistButton);
+      void dispatchServiceRequest(
+        {
+          addToPlaylistEndpoint: {
+            videoId: currentVideoId,
+          },
         },
-      };
-      const returnValue: any[] = [];
-      const serviceRequestEvent = {
-        bubbles: true,
-        cancelable: false,
-        composed: true,
-        detail: {
-          actionName: "yt-service-request",
-          args: [
-            this,
-            {
-              addToPlaylistEndpoint: {
-                videoId: currentVideoId,
-              },
-            },
-          ],
-          optionalAction: false,
-          returnValue,
-        },
-      };
-      this.dispatchEvent(new CustomEvent("yt-action", closePopupEvent));
-      this.dispatchEvent(new CustomEvent("yt-action", serviceRequestEvent));
-      returnValue[0].ajaxPromise.then(
-        (response) => {
-          const addToPlaylistEvent = {
-            bubbles: true,
-            cancelable: false,
-            composed: true,
-            detail: {
-              actionName: "yt-open-popup-action",
-              args: [
-                {
-                  openPopupAction: {
-                    popup: {
-                      addToPlaylistRenderer:
-                        response.data.contents[0].addToPlaylistRenderer,
-                    },
-                    popupType: "DIALOG",
-                  },
-                },
-                this,
-              ],
-              optionalAction: false,
-              returnValue: [],
-            },
-          };
-          this.dispatchEvent(new CustomEvent("yt-action", addToPlaylistEvent));
-          this.dispatchEvent(new CustomEvent("yt-action", closePopupEvent));
-        },
-        () => {
-          // service request errored
-        },
-        this,
-      );
-    }.bind(playlistButton),
+        { target: playlistButton },
+      ).then((res) => {
+        if (!res.ok) return;
+        const renderer = res.data?.data?.contents?.[0]?.addToPlaylistRenderer;
+        if (!renderer) return;
+        dispatchOpenPopup(
+          { addToPlaylistRenderer: renderer },
+          "DIALOG",
+          { dispatchTarget: playlistButton, anchorElement: playlistButton },
+        );
+        dispatchClosePopups(["ytmusic-menu-popup-renderer"], playlistButton);
+      });
+    },
     style: "mono",
     toggled: false,
     type: "text",
@@ -183,14 +150,16 @@ export async function createAdditionalPlayerBarControls() {
   };
   libraryButton.insertAdjacentElement("afterend", playlistButton);
 
-  playerApi.addEventListener("onVideoDataChange", (event) => {
+  const onVideoDataChange = (event: { playertype?: number; type?: string }) => {
     if (
-      event.playertype === 1 &&
+      event?.playertype === 1 &&
       (event.type === "dataloaded" || event.type === "dataupdated")
     ) {
-      currentVideoId = playerApi.getPlayerResponse().videoDetails.videoId;
+      currentVideoId =
+        playerApi.getPlayerResponse?.()?.videoDetails?.videoId ?? "";
     }
-  });
+  };
+  playerApi.addEventListener("onVideoDataChange", onVideoDataChange);
 
   const rightControls = document
     ?.querySelector("ytmusic-app-layout>ytmusic-player-bar")
@@ -206,431 +175,271 @@ export async function createAdditionalPlayerBarControls() {
   sleepTimerButton.classList.add("ytmd-player-bar-control");
   sleepTimerButton.classList.add("sleep-timer-button");
   sleepTimerButton.onclick = () => {
-    sleepTimerButton.dispatchEvent(
-      new CustomEvent("yt-action", {
-        bubbles: true,
-        cancelable: false,
-        composed: true,
-        detail: {
-          actionName: "yt-open-popup-action",
-          args: [
-            {
-              openPopupAction: {
-                popup: {
-                  menuPopupRenderer: {
-                    accessibilityData: {
-                      label: "Action menu",
-                    },
-                    items: [
-                      {
-                        menuServiceItemRenderer: {
-                          icon: {
-                            iconType: "CLOCK",
-                          },
-                          serviceEndpoint: {
-                            ytmdSleepTimerServiceEndpoint: {
-                              time: 5,
-                            },
-                          },
-                          text: {
-                            runs: [
-                              {
-                                text: "5 minutes",
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      {
-                        menuServiceItemRenderer: {
-                          icon: {
-                            iconType: "CLOCK",
-                          },
-                          serviceEndpoint: {
-                            ytmdSleepTimerServiceEndpoint: {
-                              time: 10,
-                            },
-                          },
-                          text: {
-                            runs: [
-                              {
-                                text: "10 minutes",
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      {
-                        menuServiceItemRenderer: {
-                          icon: {
-                            iconType: "CLOCK",
-                          },
-                          serviceEndpoint: {
-                            ytmdSleepTimerServiceEndpoint: {
-                              time: 15,
-                            },
-                          },
-                          text: {
-                            runs: [
-                              {
-                                text: "15 minutes",
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      {
-                        menuServiceItemRenderer: {
-                          icon: {
-                            iconType: "CLOCK",
-                          },
-                          serviceEndpoint: {
-                            ytmdSleepTimerServiceEndpoint: {
-                              time: 30,
-                            },
-                          },
-                          text: {
-                            runs: [
-                              {
-                                text: "30 minutes",
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      {
-                        menuServiceItemRenderer: {
-                          icon: {
-                            iconType: "CLOCK",
-                          },
-                          serviceEndpoint: {
-                            ytmdSleepTimerServiceEndpoint: {
-                              time: 45,
-                            },
-                          },
-                          text: {
-                            runs: [
-                              {
-                                text: "45 minutes",
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      {
-                        menuServiceItemRenderer: {
-                          icon: {
-                            iconType: "CLOCK",
-                          },
-                          serviceEndpoint: {
-                            ytmdSleepTimerServiceEndpoint: {
-                              time: 60,
-                            },
-                          },
-                          text: {
-                            runs: [
-                              {
-                                text: "1 hour",
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      sleepTimerTimeout !== null
-                        ? {
-                            menuServiceItemRenderer: {
-                              icon: {
-                                iconType: "DELETE",
-                              },
-                              serviceEndpoint: {
-                                ytmdSleepTimerServiceEndpoint: {
-                                  time: 0,
-                                },
-                              },
-                              text: {
-                                runs: [
-                                  {
-                                    text: "Clear sleep timer",
-                                  },
-                                ],
-                              },
-                            },
-                          }
-                        : {},
-                    ],
-                  },
-                },
-                popupType: "DROPDOWN",
-              },
-            },
-            sleepTimerButton,
+    dispatchOpenPopup(
+      {
+        menuPopupRenderer: {
+          accessibilityData: { label: "Action menu" },
+          items: [
+            buildSleepTimerMenuItem(5, "5 minutes"),
+            buildSleepTimerMenuItem(10, "10 minutes"),
+            buildSleepTimerMenuItem(15, "15 minutes"),
+            buildSleepTimerMenuItem(30, "30 minutes"),
+            buildSleepTimerMenuItem(45, "45 minutes"),
+            buildSleepTimerMenuItem(60, "1 hour"),
+            sleepTimerTimeout !== null
+              ? buildSleepTimerMenuItem(0, "Clear sleep timer", "DELETE")
+              : {},
           ],
-          optionalAction: false,
-          returnValue: [],
         },
-      }),
+      },
+      "DROPDOWN",
+      { dispatchTarget: sleepTimerButton, anchorElement: sleepTimerButton },
     );
   };
   rightControls
     ?.querySelector(".shuffle")
     ?.insertAdjacentElement("afterend", sleepTimerButton);
 
-  const humanizeTime = (time) => {
-    // This is just a hacked together function to provide a humanization for the sleep timer. It serves no purpose outside that and isn't some complicated humanizer
+  const humanizeTime = (time: number) => {
     if (time === 1) return `${time} minute`;
     if (time > 1 && time < 60) return `${time} minutes`;
     if (time >= 60 && time < 120) return `${time / 60} hour`;
     if (time >= 120) return `${time / 60} hours`;
+    return `${time} minutes`;
   };
 
-  window.addEventListener("yt-action", (e: any) => {
-    if (e.detail.actionName === "yt-service-request") {
-      if (e.detail.args[1].ytmdSleepTimerServiceEndpoint) {
-        if (sleepTimerTimeout !== null) {
-          clearTimeout(sleepTimerTimeout);
-          sleepTimerTimeout = null;
-          if (sleepTimerButton.classList.contains("active")) {
-            sleepTimerButton.classList.remove("active");
-            sleepTimerButton.setAttribute("title", "Sleep timer off");
-          }
-        }
+  const onYtAction = (e: any) => {
+    if (e?.detail?.actionName !== "yt-service-request") return;
+    const sleepEndpoint = e.detail.args?.[1]?.ytmdSleepTimerServiceEndpoint;
+    if (!sleepEndpoint) return;
 
-        if (e.detail.args[1].ytmdSleepTimerServiceEndpoint.time > 0) {
-          if (!sleepTimerButton.classList.contains("active")) {
-            sleepTimerButton.classList.add("active");
-            sleepTimerButton.setAttribute(
-              "title",
-              `Sleep timer ${humanizeTime(e.detail.args[1].ytmdSleepTimerServiceEndpoint.time)}`,
+    if (sleepTimerTimeout !== null) {
+      clearTimeout(sleepTimerTimeout);
+      sleepTimerTimeout = null;
+      if (sleepTimerButton.classList.contains("active")) {
+        sleepTimerButton.classList.remove("active");
+        sleepTimerButton.setAttribute("title", "Sleep timer off");
+      }
+    }
+
+    const ytApp = document.querySelector("ytmusic-app");
+    if (sleepEndpoint.time > 0) {
+      if (!sleepTimerButton.classList.contains("active")) {
+        sleepTimerButton.classList.add("active");
+        sleepTimerButton.setAttribute(
+          "title",
+          `Sleep timer ${humanizeTime(sleepEndpoint.time)}`,
+        );
+      }
+
+      dispatchOpenPopup(
+        {
+          notificationActionRenderer: {
+            responseText: {
+              runs: [
+                {
+                  text: `Sleep timer set to ${humanizeTime(sleepEndpoint.time)}`,
+                },
+              ],
+            },
+          },
+        },
+        "TOAST",
+        {
+          dispatchTarget: document.body,
+          anchorElement: ytApp,
+          uniqueId: crypto.randomUUID(),
+        },
+      );
+
+      sleepTimerTimeout = setTimeout(
+        () => {
+          sleepTimerTimeout = null;
+          sleepTimerButton.classList.remove("active");
+          sleepTimerButton.setAttribute("title", "Sleep timer off");
+
+          if (
+            (
+              document.querySelector(
+                "ytmusic-app-layout>ytmusic-player-bar",
+              ) as any
+            )?.playing
+          ) {
+            playerApi.pauseVideo();
+
+            dispatchOpenPopup(
+              {
+                dismissableDialogRenderer: {
+                  title: { runs: [{ text: "Music paused" }] },
+                  dialogMessages: [
+                    {
+                      runs: [
+                        {
+                          text: "Sleep timer expired and your music has been paused",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+              "DIALOG",
+              {
+                dispatchTarget: document.body,
+                anchorElement: document.querySelector("ytmusic-app"),
+              },
             );
           }
-
-          document.body.dispatchEvent(
-            new CustomEvent("yt-action", {
-              bubbles: true,
-              cancelable: false,
-              composed: true,
-              detail: {
-                actionName: "yt-open-popup-action",
-                args: [
-                  // Endpoint details
-                  {
-                    openPopupAction: {
-                      popup: {
-                        notificationActionRenderer: {
-                          responseText: {
-                            runs: [
-                              {
-                                text: `Sleep timer set to ${humanizeTime(e.detail.args[1].ytmdSleepTimerServiceEndpoint.time)}`,
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      popupType: "TOAST",
-                      uniqueId: crypto.randomUUID(),
-                    },
-                  },
-                  document.querySelector("ytmusic-app"),
-                ],
-                optionalAction: false,
-                returnValue: [],
-              },
-            }),
-          );
-
-          sleepTimerTimeout = setTimeout(
-            () => {
-              sleepTimerTimeout = null;
-              sleepTimerButton.classList.remove("active");
-              sleepTimerButton.setAttribute("title", "Sleep timer off");
-
-              if (
-                (
-                  document.querySelector(
-                    "ytmusic-app-layout>ytmusic-player-bar",
-                  ) as any
-                )?.playing
-              ) {
-                playerApi.pauseVideo();
-
-                document.body.dispatchEvent(
-                  new CustomEvent("yt-action", {
-                    bubbles: true,
-                    cancelable: false,
-                    composed: true,
-                    detail: {
-                      actionName: "yt-open-popup-action",
-                      args: [
-                        {
-                          openPopupAction: {
-                            popup: {
-                              dismissableDialogRenderer: {
-                                title: {
-                                  runs: [
-                                    {
-                                      text: "Music paused",
-                                    },
-                                  ],
-                                },
-                                dialogMessages: [
-                                  {
-                                    runs: [
-                                      {
-                                        text: "Sleep timer expired and your music has been paused",
-                                      },
-                                    ],
-                                  },
-                                ],
-                              },
-                            },
-                            popupType: "DIALOG",
-                          },
-                        },
-                        document.querySelector("ytmusic-app"),
-                      ],
-                      optionalAction: false,
-                      returnValue: [],
-                    },
-                  }),
-                );
-              }
+        },
+        sleepEndpoint.time * 1000 * 60,
+      );
+    } else {
+      dispatchOpenPopup(
+        {
+          notificationActionRenderer: {
+            responseText: {
+              runs: [{ text: "Sleep timer cleared" }],
             },
-            e.detail.args[1].ytmdSleepTimerServiceEndpoint.time * 1000 * 60,
-          );
-        } else {
-          document.body.dispatchEvent(
-            new CustomEvent("yt-action", {
-              bubbles: true,
-              cancelable: false,
-              composed: true,
-              detail: {
-                actionName: "yt-open-popup-action",
-                args: [
-                  // Endpoint details
-                  {
-                    openPopupAction: {
-                      popup: {
-                        notificationActionRenderer: {
-                          responseText: {
-                            runs: [
-                              {
-                                text: `Sleep timer cleared`,
-                              },
-                            ],
-                          },
-                        },
-                      },
-                      popupType: "TOAST",
-                      uniqueId: crypto.randomUUID(),
-                    },
-                  },
-                  document.querySelector("ytmusic-app"),
-                ],
-                optionalAction: false,
-                returnValue: [],
-              },
-            }),
-          );
-        }
-      }
+          },
+        },
+        "TOAST",
+        {
+          dispatchTarget: document.body,
+          anchorElement: ytApp,
+          uniqueId: crypto.randomUUID(),
+        },
+      );
     }
-  });
+  };
+  window.addEventListener("yt-action", onYtAction);
 
-  ytmStore.subscribe(() => {
+  let lastMenu: any = undefined;
+  let cachedFoundLibrary = false;
+  let cachedIconType: string | null = null;
+  let lastAppliedToggled: boolean | null = null;
+  let lastAppliedIconName: string | null = null;
+  let lastPlaylistHidden: boolean | null = null;
+  let lastLibraryHidden: boolean | null = null;
+
+  function setHiddenState(
+    el: Element,
+    hidden: boolean,
+    prev: boolean | null,
+  ): boolean {
+    if (prev === hidden) return prev;
+    if (hidden) {
+      if (!el.classList.contains("hidden")) el.classList.add("hidden");
+    } else {
+      if (el.classList.contains("hidden")) el.classList.remove("hidden");
+    }
+    return hidden;
+  }
+
+  const unsubscribeStore = ytmStore.subscribe(() => {
     const state = ytmStore.getState();
 
-    // Update library button for current data
-    const currentMenu = (
-      document.querySelector("ytmusic-app-layout>ytmusic-player-bar") as any
-    )?.getMenuRenderer();
-    if (currentMenu) {
-      if (playlistButton.classList.contains("hidden")) {
-        playlistButton.classList.remove("hidden");
-      }
+    const currentMenu =
+      (
+        document.querySelector("ytmusic-app-layout>ytmusic-player-bar") as any
+      )?.getMenuRenderer?.() ?? null;
 
-      let foundLibraryButton = false;
-      for (let i = 0; i < currentMenu.items.length; i++) {
-        const item = currentMenu.items[i];
-        if (item.toggleMenuServiceItemRenderer) {
-          if (
-            item.toggleMenuServiceItemRenderer.defaultIcon.iconType ===
-              "LIBRARY_SAVED" ||
-            item.toggleMenuServiceItemRenderer.defaultIcon.iconType ===
-              "LIBRARY_ADD"
-          ) {
-            foundLibraryButton = true;
-            libraryFeedbackDefaultToken =
-              item.toggleMenuServiceItemRenderer.defaultServiceEndpoint
-                .feedbackEndpoint.feedbackToken;
-            libraryFeedbackToggledToken =
-              item.toggleMenuServiceItemRenderer.toggledServiceEndpoint
-                .feedbackEndpoint.feedbackToken;
+    if (!currentMenu) {
+      lastMenu = null;
+      cachedFoundLibrary = false;
+      cachedIconType = null;
+      lastLibraryHidden = setHiddenState(libraryButton, true, lastLibraryHidden);
+      lastPlaylistHidden = setHiddenState(
+        playlistButton,
+        true,
+        lastPlaylistHidden,
+      );
+      return;
+    }
 
-            if (
-              state.toggleStates.feedbackToggleStates[
-                libraryFeedbackDefaultToken
-              ] !== undefined &&
-              state.toggleStates.feedbackToggleStates[
-                libraryFeedbackDefaultToken
-              ] !== null
-            ) {
-              libraryButtonData.toggled =
-                state.toggleStates.feedbackToggleStates[
-                  libraryFeedbackDefaultToken
-                ];
-              libraryButton.setters.data(libraryButtonData);
-            } else {
-              libraryButtonData.toggled = false;
-              libraryButton.setters.data(libraryButtonData);
-            }
+    lastPlaylistHidden = setHiddenState(
+      playlistButton,
+      false,
+      lastPlaylistHidden,
+    );
 
-            if (
-              item.toggleMenuServiceItemRenderer.defaultIcon.iconType ===
-              "LIBRARY_SAVED"
-            ) {
-              // Default value is saved to library (false == remove from library, true == add to library)
-              if (libraryButtonData.toggled) {
-                libraryButton.setters.iconName("yt-sys-icons:library_add");
-              } else {
-                libraryButton.setters.iconName("yt-sys-icons:library_saved");
-              }
-            } else if (
-              item.toggleMenuServiceItemRenderer.defaultIcon.iconType ===
-              "LIBRARY_ADD"
-            ) {
-              // Default value is add to library (false == add to library, true == remove from library)
-              if (libraryButtonData.toggled) {
-                libraryButton.setters.iconName("yt-sys-icons:library_saved");
-              } else {
-                libraryButton.setters.iconName("yt-sys-icons:library_add");
-              }
-            }
-            break;
-          }
+    if (currentMenu !== lastMenu) {
+      lastMenu = currentMenu;
+      cachedFoundLibrary = false;
+      cachedIconType = null;
+      libraryFeedbackDefaultToken = "";
+      libraryFeedbackToggledToken = "";
+
+      const items = Array.isArray(currentMenu.items) ? currentMenu.items : [];
+      for (let i = 0; i < items.length; i++) {
+        const toggleItem = items[i]?.toggleMenuServiceItemRenderer;
+        const iconType = toggleItem?.defaultIcon?.iconType;
+        if (iconType === "LIBRARY_SAVED" || iconType === "LIBRARY_ADD") {
+          cachedFoundLibrary = true;
+          cachedIconType = iconType;
+          libraryFeedbackDefaultToken =
+            toggleItem?.defaultServiceEndpoint?.feedbackEndpoint
+              ?.feedbackToken ?? "";
+          libraryFeedbackToggledToken =
+            toggleItem?.toggledServiceEndpoint?.feedbackEndpoint
+              ?.feedbackToken ?? "";
+          break;
         }
-      }
-
-      if (!foundLibraryButton) {
-        if (!libraryButton.classList.contains("hidden")) {
-          libraryButton.classList.add("hidden");
-        }
-      } else {
-        if (libraryButton.classList.contains("hidden")) {
-          libraryButton.classList.remove("hidden");
-        }
-      }
-    } else {
-      if (!libraryButton.classList.contains("hidden")) {
-        libraryButton.classList.add("hidden");
-      }
-      if (!playlistButton.classList.contains("hidden")) {
-        playlistButton.classList.add("hidden");
       }
     }
+
+    if (!cachedFoundLibrary) {
+      lastLibraryHidden = setHiddenState(libraryButton, true, lastLibraryHidden);
+      return;
+    }
+
+    lastLibraryHidden = setHiddenState(libraryButton, false, lastLibraryHidden);
+
+    const rawToggleState =
+      state?.toggleStates?.feedbackToggleStates?.[libraryFeedbackDefaultToken];
+    const nextToggled =
+      rawToggleState !== undefined && rawToggleState !== null
+        ? Boolean(rawToggleState)
+        : false;
+
+    if (lastAppliedToggled !== nextToggled) {
+      lastAppliedToggled = nextToggled;
+      libraryButtonData.toggled = nextToggled;
+      libraryButton.setters?.data?.(libraryButtonData);
+    }
+
+    const nextIconName =
+      cachedIconType === "LIBRARY_SAVED"
+        ? nextToggled
+          ? "yt-sys-icons:library_add"
+          : "yt-sys-icons:library_saved"
+        : nextToggled
+          ? "yt-sys-icons:library_saved"
+          : "yt-sys-icons:library_add";
+
+    if (lastAppliedIconName !== nextIconName) {
+      lastAppliedIconName = nextIconName;
+      libraryButton.setters?.iconName?.(nextIconName);
+    }
   });
+
+  return {
+    cleanup: () => {
+      if (typeof unsubscribeStore === "function") {
+        unsubscribeStore();
+      }
+      playerApi.removeEventListener?.("onVideoDataChange", onVideoDataChange);
+      window.removeEventListener?.("yt-action", onYtAction);
+      if (sleepTimerTimeout !== null) {
+        clearTimeout(sleepTimerTimeout);
+        sleepTimerTimeout = null;
+      }
+      libraryButton.remove?.();
+      playlistButton.remove?.();
+      sleepTimerButton.remove?.();
+    },
+  };
 }
 
-export async function addTimedLyrics() {
+export function addTimedLyrics(): { cleanup: () => void } {
   const ytmStore = ytmhook.ytmStateStore.store;
   const playerApi = ytmhook.ytmPlayerController.playerApi;
 
@@ -641,6 +450,7 @@ export async function addTimedLyrics() {
   let autoScrollRafId: number | null = null;
   let viewingLyricsTab = false;
   let ytmLyricTabContents: any[] | null = null;
+  let disposed = false;
 
   const timedLyricsContainer = document.createElement("div");
   timedLyricsContainer.classList.add("ytmd-lyrics");
@@ -656,11 +466,7 @@ export async function addTimedLyrics() {
   returnToLive.classList.add("ytmd-lyrics-return-live");
   returnToLive.data = {
     text: {
-      runs: [
-        {
-          text: "Sync to video time",
-        },
-      ],
+      runs: [{ text: "Sync to video time" }],
     },
     style: "STYLE_OVERLAY",
   };
@@ -690,7 +496,6 @@ export async function addTimedLyrics() {
   function onUserScroll() {
     if (!viewingLyricsTab) return;
     if (autoScrolling) {
-      //cancelAnimationFrame(autoScrollRafId);
       autoScrolling = false;
     }
     disableAutoScroll();
@@ -698,13 +503,13 @@ export async function addTimedLyrics() {
   tabRenderer?.addEventListener("wheel", onUserScroll, { passive: true });
   tabRenderer?.addEventListener("touchstart", onUserScroll, { passive: true });
 
-  async function getTimedLyrics() {
+  async function getTimedLyrics(browseId: string) {
     try {
-      // This is an anonymous request and could be broken by Google at any time
+      // Anonymous request to fetch synchronized lyrics; may break if YTM changes its Android client schema
       const browseRes = await fetch("/youtubei/v1/browse", {
         method: "POST",
         body: JSON.stringify({
-          browseId: currentLyricBrowseId,
+          browseId,
           context: {
             client: {
               clientName: "ANDROID_MUSIC",
@@ -713,16 +518,19 @@ export async function addTimedLyrics() {
           },
         }),
       });
+      if (!browseRes.ok || disposed || currentLyricBrowseId !== browseId) {
+        return;
+      }
       const json = await browseRes.json();
+      if (disposed || currentLyricBrowseId !== browseId) return;
 
-      // This is likely a timed lyrics response
-      if (json.contents && json.contents.elementRenderer) {
-        const timedLyrics =
-          json.contents.elementRenderer.newElement.type.componentType.model
-            .timedLyricsModel.lyricsData.timedLyricsData;
-        const source =
-          json.contents.elementRenderer.newElement.type.componentType.model
-            .timedLyricsModel.lyricsData.sourceMessage;
+      const lyricsData =
+        json?.contents?.elementRenderer?.newElement?.type?.componentType?.model
+          ?.timedLyricsModel?.lyricsData;
+
+      if (lyricsData?.timedLyricsData) {
+        const timedLyrics = lyricsData.timedLyricsData;
+        const source = lyricsData.sourceMessage ?? "";
 
         timedLyricsSource.innerText = source;
 
@@ -761,16 +569,63 @@ export async function addTimedLyrics() {
     }
   }
 
-  function waitForElement(root, selector) {
-    return new Promise((resolve) => {
-      if (root.querySelector(selector)) {
-        return resolve(root.querySelector(selector));
+  const pendingWaits = new WeakMap<
+    object,
+    Map<string, { promise: Promise<Element | null>; abort: () => void }>
+  >();
+  const activeWaitAborts = new Set<() => void>();
+
+  function waitForElement(
+    root: ParentNode | null,
+    selector: string,
+    timeoutMs: number = WAIT_FOR_ELEMENT_TIMEOUT_MS,
+  ): Promise<Element | null> {
+    if (disposed || !root) return Promise.resolve(null);
+
+    const existing = root.querySelector(selector);
+    if (existing) return Promise.resolve(existing);
+
+    let rootMap = pendingWaits.get(root);
+    if (!rootMap) {
+      rootMap = new Map();
+      pendingWaits.set(root, rootMap);
+    }
+    const inFlight = rootMap.get(selector);
+    if (inFlight) return inFlight.promise;
+
+    let settled = false;
+    let observer: MutationObserver | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let resolveWait!: (el: Element | null) => void;
+
+    const finish = (el: Element | null) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      observer?.disconnect();
+      observer = null;
+      rootMap?.delete(selector);
+      activeWaitAborts.delete(abort);
+      resolveWait(el);
+    };
+
+    const abort = () => finish(null);
+
+    const promise = new Promise<Element | null>((resolve) => {
+      resolveWait = resolve;
+
+      if (typeof MutationObserver === "undefined") {
+        finish(null);
+        return;
       }
 
-      const observer = new MutationObserver(() => {
-        if (root.querySelector(selector)) {
-          observer.disconnect();
-          resolve(root.querySelector(selector));
+      observer = new MutationObserver(() => {
+        const match = root.querySelector(selector);
+        if (match) {
+          finish(match);
         }
       });
 
@@ -778,33 +633,48 @@ export async function addTimedLyrics() {
         childList: true,
         subtree: true,
       });
+
+      timeoutId = setTimeout(() => finish(null), timeoutMs);
     });
+
+    if (!settled) {
+      rootMap.set(selector, { promise, abort });
+      activeWaitAborts.add(abort);
+    }
+    return promise;
   }
 
   async function updateLyricsTab() {
-    if (currentTimedLyrics) {
-      const tabRenderer = document.querySelector("#player-page #tab-renderer");
-
-      const contents = (await waitForElement(
-        tabRenderer,
-        ".ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS'] > #contents",
-      )) as any;
-      if (!ytmLyricTabContents)
-        ytmLyricTabContents = Array.from(contents.children);
-      contents.replaceChildren(
-        timedLyricsContainer,
-        timedLyricsSource,
-        timedLyricsYTMDNote,
-        returnToLiveContainer,
-      );
+    if (!currentTimedLyrics) return;
+    const currentTabRenderer = document.querySelector(
+      "#player-page #tab-renderer",
+    );
+    const contents = (await waitForElement(
+      currentTabRenderer,
+      ".ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS'] > #contents",
+    )) as any;
+    if (!contents || disposed) return;
+    if (!ytmLyricTabContents) {
+      ytmLyricTabContents = Array.from(contents.children);
     }
+    contents.replaceChildren(
+      timedLyricsContainer,
+      timedLyricsSource,
+      timedLyricsYTMDNote,
+      returnToLiveContainer,
+    );
   }
 
   function easeOutQuad(x: number): number {
     return 1 - (1 - x) * (1 - x);
   }
 
-  function smoothScrollToCenter(container, element, duration = 250, easing = easeOutQuad) {
+  function smoothScrollToCenter(
+    container: Element,
+    element: Element,
+    duration = 250,
+    easing = easeOutQuad,
+  ) {
     const containerRect = container.getBoundingClientRect();
     const elementRect = element.getBoundingClientRect();
 
@@ -818,10 +688,9 @@ export async function addTimedLyrics() {
     const startTime = performance.now();
 
     return new Promise<void>((resolve, reject) => {
-      let lastKnownRafId;
-      function animate(now) {
-        // If we're not auto scrolling (interruption) or the last known raf id is not the same (another scroll operation) we cancel this one
-        if (!autoScrolling || lastKnownRafId != autoScrollRafId) {
+      let lastKnownRafId: number;
+      function animate(now: number) {
+        if (!autoScrolling || lastKnownRafId !== autoScrollRafId || disposed) {
           reject();
           return;
         }
@@ -839,8 +708,8 @@ export async function addTimedLyrics() {
     });
   }
 
-  // This could definitely be optimized far better
-  async function updateLyricLines(progress) {
+  async function updateLyricLines(progress: number) {
+    if (!viewingLyricsTab || !currentTimedLyrics) return;
     const msProgress = progress * 1000;
     for (const lyric of timedLyricsContainer.children) {
       const lyricStart = parseInt(lyric.getAttribute("data-start-ms")!);
@@ -849,7 +718,7 @@ export async function addTimedLyrics() {
       if (msProgress >= lyricStart && msProgress < lyricEnd) {
         if (!lyric.classList.contains("active")) {
           lyric.classList.add("active");
-          if (!autoScrollPaused && viewingLyricsTab) {
+          if (!autoScrollPaused && viewingLyricsTab && tabRenderer) {
             autoScrolling = true;
             try {
               await smoothScrollToCenter(tabRenderer, lyric, 500);
@@ -857,69 +726,101 @@ export async function addTimedLyrics() {
             autoScrolling = false;
           }
         }
-      } else {
-        if (lyric.classList.contains("active"))
-          lyric.classList.remove("active");
+      } else if (lyric.classList.contains("active")) {
+        lyric.classList.remove("active");
       }
     }
   }
 
-  ytmStore.subscribe(async () => {
+  const unsubscribeStore = ytmStore.subscribe(async () => {
     const state = ytmStore.getState();
-    if (state.playerPage && state.playerPage.playerPageTabs) {
-      let lyricsTab = -1;
-      for (let i = 0; i < state.playerPage.playerPageTabs.length; i++) {
-        const tab = state.playerPage.playerPageTabs[i];
-        // Check if this is the Music Page Lyrics tab
-        if (
-          tab.tabRenderer?.endpoint?.browseEndpoint?.browseId.startsWith("MPLY")
-        ) {
-          lyricsTab = i;
-          break;
-        }
-      }
+    const tabs = state?.playerPage?.playerPageTabs;
+    if (!Array.isArray(tabs)) return;
 
-      const lyricBrowseId =
-        state.playerPage.playerPageTabs[lyricsTab].tabRenderer.endpoint
-          .browseEndpoint.browseId;
-      if (currentLyricBrowseId !== lyricBrowseId) {
-        currentLyricBrowseId = lyricBrowseId;
+    let lyricsTab = -1;
+    for (let i = 0; i < tabs.length; i++) {
+      const browseId = tabs[i]?.tabRenderer?.endpoint?.browseEndpoint?.browseId;
+      if (typeof browseId === "string" && browseId.startsWith("MPLY")) {
+        lyricsTab = i;
+        break;
+      }
+    }
+
+    if (lyricsTab < 0) {
+      viewingLyricsTab = false;
+      ytmLyricTabContents = null;
+      return;
+    }
+
+    const lyricBrowseId =
+      tabs[lyricsTab]?.tabRenderer?.endpoint?.browseEndpoint?.browseId ?? "";
+    if (!lyricBrowseId) {
+      viewingLyricsTab = false;
+      ytmLyricTabContents = null;
+      return;
+    }
+
+    if (currentLyricBrowseId !== lyricBrowseId) {
+      currentLyricBrowseId = lyricBrowseId;
+      enableAutoScroll();
+      await getTimedLyrics(lyricBrowseId);
+    }
+
+    if (disposed) return;
+
+    if (state.playerPage.playerPageTabSelectedIndex === lyricsTab) {
+      viewingLyricsTab = true;
+      if (
+        state.player?.playerResponse?.videoDetails?.musicVideoType !==
+        "MUSIC_VIDEO_TYPE_OMV"
+      ) {
+        await updateLyricsTab();
+        if (disposed) return;
         enableAutoScroll();
-        await getTimedLyrics();
-      }
-
-      if (state.playerPage.playerPageTabSelectedIndex === lyricsTab) {
-        viewingLyricsTab = true;
-        if (
-          state.player.playerResponse.videoDetails.musicVideoType !==
-          "MUSIC_VIDEO_TYPE_OMV"
-        ) {
-          await updateLyricsTab();
-          enableAutoScroll();
-          autoScrolling = true;
-          timedLyricsContainer.querySelector(".active")?.scrollIntoView({
-            behavior: "instant",
-            block: "center",
-            inline: "center",
-          });
-        } else {
-          if (currentTimedLyrics) {
-            const contents = (await waitForElement(
-              tabRenderer,
-              ".ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS'] > #contents",
-            )) as any;
-            if (ytmLyricTabContents)
-              contents.replaceChildren(...ytmLyricTabContents);
-          }
+        autoScrolling = true;
+        timedLyricsContainer.querySelector(".active")?.scrollIntoView({
+          behavior: "instant",
+          block: "center",
+          inline: "center",
+        });
+      } else if (currentTimedLyrics) {
+        const contents = (await waitForElement(
+          tabRenderer,
+          ".ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS'] > #contents",
+        )) as any;
+        if (contents && ytmLyricTabContents && !disposed) {
+          contents.replaceChildren(...ytmLyricTabContents);
         }
-      } else if (state.playerPage.playerPageTabSelectedIndex !== lyricsTab) {
-        viewingLyricsTab = false;
-        ytmLyricTabContents = null;
       }
+    } else {
+      viewingLyricsTab = false;
+      ytmLyricTabContents = null;
     }
   });
 
-  playerApi.addEventListener("onVideoProgress", (progress) => {
-    updateLyricLines(progress);
-  });
+  const onVideoProgress = (progress: number) => {
+    void updateLyricLines(progress);
+  };
+  playerApi.addEventListener("onVideoProgress", onVideoProgress);
+
+  return {
+    cleanup: () => {
+      disposed = true;
+      autoScrolling = false;
+      if (autoScrollRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(autoScrollRafId);
+        autoScrollRafId = null;
+      }
+      for (const abort of Array.from(activeWaitAborts)) {
+        abort();
+      }
+      activeWaitAborts.clear();
+      if (typeof unsubscribeStore === "function") {
+        unsubscribeStore();
+      }
+      playerApi.removeEventListener?.("onVideoProgress", onVideoProgress);
+      tabRenderer?.removeEventListener?.("wheel", onUserScroll);
+      tabRenderer?.removeEventListener?.("touchstart", onUserScroll);
+    },
+  };
 }

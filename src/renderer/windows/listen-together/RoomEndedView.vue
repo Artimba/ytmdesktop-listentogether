@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onUnmounted, ref } from "vue";
 import type { ListenTogetherEndedUIState } from "~shared/listentogether/ipc";
-import { closeListenTogetherPanel, dispatchCommand } from "./utils";
+import {
+  closeListenTogetherPanel,
+  copyToClipboard,
+  dispatchCommand,
+} from "./utils";
 import TrackThumbnail from "./TrackThumbnail.vue";
 
 const props = defineProps<{
@@ -12,35 +16,37 @@ const busy = ref(false);
 const errorText = ref<string | null>(null);
 const copiedAll = ref(false);
 const copiedEntryId = ref<string | null>(null);
+let copiedAllTimer: ReturnType<typeof setTimeout> | null = null;
+let copiedEntryTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
+onUnmounted(() => {
+  if (copiedAllTimer) clearTimeout(copiedAllTimer);
+  if (copiedEntryTimer) clearTimeout(copiedEntryTimer);
+});
 
 async function handleCopyAllLinks() {
   const lines = props.ended.queueSnapshot.map(
     (t) => `${t.title} — https://music.youtube.com/watch?v=${t.videoId}`,
   );
-  if (await copyText(lines.join("\n"))) {
+  if (await copyToClipboard(lines.join("\n"))) {
     copiedAll.value = true;
-    setTimeout(() => {
+    if (copiedAllTimer) clearTimeout(copiedAllTimer);
+    copiedAllTimer = setTimeout(() => {
       copiedAll.value = false;
+      copiedAllTimer = null;
     }, 1800);
   }
 }
 
 async function handleCopyTrackLink(entryId: string, videoId: string) {
-  if (await copyText(`https://music.youtube.com/watch?v=${videoId}`)) {
+  if (await copyToClipboard(`https://music.youtube.com/watch?v=${videoId}`)) {
     copiedEntryId.value = entryId;
-    setTimeout(() => {
+    if (copiedEntryTimer) clearTimeout(copiedEntryTimer);
+    copiedEntryTimer = setTimeout(() => {
       if (copiedEntryId.value === entryId) {
         copiedEntryId.value = null;
       }
+      copiedEntryTimer = null;
     }, 1500);
   }
 }

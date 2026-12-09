@@ -25,6 +25,7 @@ const CROCKFORD_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 
 const EPH_SIG_DOMAIN = Buffer.from("ytmd-eph-v1", "utf8");
+const CLIENT_ID_SIG_DOMAIN = Buffer.from("ytmd-client-id-v1", "utf8");
 const AUTH_HASH_DOMAIN = Buffer.from("ytmd-auth-v1", "utf8");
 const AUTH_HKDF_INFO = Buffer.from("ytmd-listen-v1-auth", "utf8");
 const H2G_HKDF_INFO = Buffer.from("h2g", "utf8");
@@ -33,10 +34,12 @@ const G2H_HKDF_INFO = Buffer.from("g2h", "utf8");
 const FRAME_VERSION = 0x01;
 const FRAME_HEADER_BYTES = 1 + 8 + 16; // version + uint64be counter + GCM tag
 export const REKEY_COUNTER_LIMIT = 0xffffffffn;
+export const MAX_SCRYPT_WAIT_QUEUE = 16;
 
 const DEFAULT_PEER_FAIL_LIMIT = 5;
 const DEFAULT_PEER_BLOCK_MS = 60_000;
 const DEFAULT_GLOBAL_PASSCODE_FAIL_LIMIT = 20;
+const DEFAULT_PASSCODE_COOLDOWN_MS = 5 * 60_000;
 const DEFAULT_SCRYPT_TIMEOUT_MS = 10_000;
 
 export type Ed25519Keypair = {
@@ -73,6 +76,7 @@ export type HostHello = {
 export type ClientAuth = {
   type: "CLIENT_AUTH";
   clientIdentityPubB64: string;
+  clientIdentitySigB64: string;
   clientProofB64: string;
   authMode: AuthMode;
   tokenEpoch?: number;
@@ -125,6 +129,7 @@ export type HostAuthGuardOptions = {
   peerFailLimit?: number;
   peerBlockMs?: number;
   globalPasscodeFailLimit?: number;
+  passcodeCooldownMs?: number;
   logger?: ListenTogetherLogger;
 };
 
@@ -133,6 +138,7 @@ export class HostAuthGuard {
   private readonly peerFailLimit: number;
   private readonly peerBlockMs: number;
   private readonly globalPasscodeFailLimit: number;
+  private readonly passcodeCooldownMs: number;
   private readonly logger: ListenTogetherLogger;
   private readonly bannedPeers = new Set<string>();
   private readonly peerFailures = new Map<
@@ -140,6 +146,7 @@ export class HostAuthGuard {
     { count: number; blockedUntilMs: number }
   >();
   private totalPasscodeFailures = 0;
+  private passcodePausedUntilMs = 0;
 
   constructor(options: HostAuthGuardOptions = {}) {
     this.nowMs = options.nowMs ?? (() => Date.now());
@@ -147,6 +154,8 @@ export class HostAuthGuard {
     this.peerBlockMs = options.peerBlockMs ?? DEFAULT_PEER_BLOCK_MS;
     this.globalPasscodeFailLimit =
       options.globalPasscodeFailLimit ?? DEFAULT_GLOBAL_PASSCODE_FAIL_LIMIT;
+    this.passcodeCooldownMs =
+      options.passcodeCooldownMs ?? DEFAULT_PASSCODE_COOLDOWN_MS;
     this.logger = options.logger ?? noopLogger;
   }
 
@@ -183,12 +192,27 @@ export class HostAuthGuard {
     return false;
   }
 
-  public isPasscodePaused(): boolean {
-    return this.totalPasscodeFailures >= this.globalPasscodeFailLimit;
+  private clearExpiredPasscodeCooldown(now: number): void {
+    if (this.passcodePausedUntilMs > 0 && now >= this.passcodePausedUntilMs) {
+      this.passcodePausedUntilMs = 0;
+      this.totalPasscodeFailures = 0;
+      this.logger.info?.("Global passcode cooldown window expired");
+    }
   }
 
-  public recordFailure(peerKey: string, authMode: AuthMode): void {
-    const now = this.nowMs();
+  public isPasscodePaused(): boolean {
+    if (this.passcodePausedUntilMs <= 0) {
+      return false;
+    }
+    this.clearExpiredPasscodeCooldown(this.nowMs());
+    return this.passcodePausedUntilMs > 0;
+  }
+
+  private incrementPeerFailure(
+    peerKey: string,
+    authMode: AuthMode,
+    now: number,
+  ): void {
     const prev = this.peerFailures.get(peerKey);
     const activeCount =
       prev && (prev.blockedUntilMs === 0 || prev.blockedUntilMs > now)
@@ -207,13 +231,32 @@ export class HostAuthGuard {
         blockedUntilMs,
       });
     }
+  }
+
+  public recordFailure(peerKey: string, authMode: AuthMode): void {
+    const now = this.nowMs();
+    if (this.peerFailures.size > 1024) {
+      for (const [k, entry] of this.peerFailures) {
+        if (entry.blockedUntilMs > 0 && entry.blockedUntilMs <= now) {
+          this.peerFailures.delete(k);
+        }
+      }
+    }
+
+    this.incrementPeerFailure(peerKey, authMode, now);
 
     if (authMode === "passcode") {
+      this.clearExpiredPasscodeCooldown(now);
       this.totalPasscodeFailures += 1;
-      if (this.totalPasscodeFailures === this.globalPasscodeFailLimit) {
+      if (
+        this.totalPasscodeFailures >= this.globalPasscodeFailLimit &&
+        this.passcodePausedUntilMs === 0
+      ) {
+        this.passcodePausedUntilMs = now + this.passcodeCooldownMs;
         this.logger.warn?.("Global passcode joins paused after failures", {
           totalPasscodeFailures: this.totalPasscodeFailures,
           limit: this.globalPasscodeFailLimit,
+          pausedUntilMs: this.passcodePausedUntilMs,
         });
       }
     }
@@ -226,6 +269,7 @@ export class HostAuthGuard {
   public resetPasscodeLockout(): void {
     const previousFailures = this.totalPasscodeFailures;
     this.totalPasscodeFailures = 0;
+    this.passcodePausedUntilMs = 0;
     if (previousFailures > 0) {
       this.logger.info?.("Reset global passcode lockout", {
         previousFailures,
@@ -234,6 +278,7 @@ export class HostAuthGuard {
   }
 
   public getPasscodeFailureCount(): number {
+    this.clearExpiredPasscodeCooldown(this.nowMs());
     return this.totalPasscodeFailures;
   }
 }
@@ -275,6 +320,14 @@ async function runQueuedScrypt(
   scryptFn: ScryptFn = crypto.scrypt,
 ): Promise<Buffer> {
   if (activeScryptCount >= MAX_CONCURRENT_SCRYPT) {
+    if (scryptWaitQueue.length >= MAX_SCRYPT_WAIT_QUEUE) {
+      logger.warn?.("Scrypt KDF wait queue full; rejecting request", {
+        activeCount: activeScryptCount,
+        queueDepth: scryptWaitQueue.length,
+        maxWaitQueue: MAX_SCRYPT_WAIT_QUEUE,
+      });
+      throw new Error("Scrypt KDF wait queue is full");
+    }
     await new Promise<void>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       const waiter = () => {
@@ -447,6 +500,13 @@ function buildEphemeralSignaturePayload(params: {
   ]);
 }
 
+/** Builds the domain-separated payload signed by a guest's Ed25519 identity key. */
+export function buildClientIdentitySignaturePayload(
+  transcriptHash: Buffer,
+): Buffer {
+  return Buffer.concat([CLIENT_ID_SIG_DOMAIN, transcriptHash]);
+}
+
 function computeTranscriptHash(params: {
   roomId: string;
   lookupId: string;
@@ -454,6 +514,7 @@ function computeTranscriptHash(params: {
   guestEphPub: Buffer;
   connNonce: Buffer;
   roomSalt: Buffer;
+  clientIdentityPub: Buffer;
 }): Buffer {
   return crypto
     .createHash("sha256")
@@ -464,6 +525,7 @@ function computeTranscriptHash(params: {
     .update(params.guestEphPub)
     .update(params.connNonce)
     .update(encodeLengthPrefixedBuffer(params.roomSalt))
+    .update(params.clientIdentityPub)
     .digest();
 }
 
@@ -779,14 +841,20 @@ export function createHostHandshake(
       }
 
       const guard = options.authGuard;
-      const rateKey = options.peerRateKey ?? auth.clientIdentityPubB64;
+      const peerRateKey = options.peerRateKey;
+      const safeAuthMode: AuthMode =
+        auth.authMode === "token" ||
+        auth.authMode === "passcode" ||
+        auth.authMode === "friend"
+          ? auth.authMode
+          : "token";
 
-      if (guard?.isRateLimited(rateKey)) {
+      if (peerRateKey && guard?.isRateLimited(peerRateKey)) {
         logger.warn?.(
           "Host handshake rejected CLIENT_AUTH: peer rate limited",
           {
             roomId: options.roomId,
-            peerRateKey: rateKey,
+            peerRateKey,
             authMode: auth.authMode,
           },
         );
@@ -798,12 +866,89 @@ export function createHostHandshake(
 
       const clientPub = decodeStrictBase64Url(auth.clientIdentityPubB64, 32);
       const clientProof = decodeStrictBase64Url(auth.clientProofB64, 32);
-      if (!clientPub || !clientProof) {
+      const clientIdentitySig = decodeStrictBase64Url(
+        auth.clientIdentitySigB64,
+        64,
+      );
+      if (!clientPub || !clientProof || !clientIdentitySig) {
+        if (peerRateKey) {
+          guard?.recordFailure(peerRateKey, safeAuthMode);
+        }
         logger.warn?.("Host handshake rejected CLIENT_AUTH: malformed fields", {
           roomId: options.roomId,
           authMode: auth.authMode,
         });
         throw new HandshakeError("MALFORMED", "Malformed client auth fields");
+      }
+
+      let guestKeyObj: KeyObject;
+      let ecdhShared: Buffer;
+      try {
+        guestKeyObj = spkiKeyFromRaw(guestEphPub, X25519_SPKI_PREFIX);
+        ecdhShared = crypto.diffieHellman({
+          privateKey: hostEphPriv,
+          publicKey: guestKeyObj,
+        });
+      } catch {
+        if (peerRateKey) {
+          guard?.recordFailure(peerRateKey, safeAuthMode);
+        }
+        logger.warn?.(
+          "Host handshake rejected CLIENT_AUTH: invalid guest X25519 key",
+          { roomId: options.roomId },
+        );
+        throw new HandshakeError("MALFORMED", "Invalid guest X25519 key");
+      }
+
+      const transcriptHash = computeTranscriptHash({
+        roomId: options.roomId,
+        lookupId: options.lookupId,
+        hostEphPub,
+        guestEphPub,
+        connNonce,
+        roomSalt: options.roomSalt,
+        clientIdentityPub: clientPub,
+      });
+
+      const identitySigPayload =
+        buildClientIdentitySignaturePayload(transcriptHash);
+      if (
+        !verifyEd25519(
+          identitySigPayload,
+          clientIdentitySig,
+          auth.clientIdentityPubB64,
+          logger,
+        )
+      ) {
+        if (peerRateKey) {
+          guard?.recordFailure(peerRateKey, safeAuthMode);
+        }
+        logger.warn?.(
+          "Host handshake rejected CLIENT_AUTH: invalid client identity signature",
+          {
+            roomId: options.roomId,
+            authMode: auth.authMode,
+          },
+        );
+        throw new HandshakeError(
+          "INVALID_SIGNATURE",
+          "Invalid client identity signature",
+        );
+      }
+
+      if (guard?.isRateLimited(auth.clientIdentityPubB64)) {
+        logger.warn?.(
+          "Host handshake rejected CLIENT_AUTH: peer identity rate limited",
+          {
+            roomId: options.roomId,
+            peerKey: auth.clientIdentityPubB64,
+            authMode: auth.authMode,
+          },
+        );
+        throw new HandshakeError(
+          "RATE_LIMITED",
+          "Peer temporarily rate limited",
+        );
       }
 
       if (guard?.isBanned(auth.clientIdentityPubB64)) {
@@ -813,6 +958,8 @@ export function createHostHandshake(
         });
         throw new HandshakeError("BANNED", "Peer identity is banned from room");
       }
+
+      const primaryRateKey = peerRateKey ?? auth.clientIdentityPubB64;
 
       let authSecret: Buffer;
       if (auth.authMode === "token") {
@@ -830,7 +977,7 @@ export function createHostHandshake(
           options.roomTokenEpoch !== undefined &&
           auth.tokenEpoch !== options.roomTokenEpoch
         ) {
-          guard?.recordFailure(rateKey, "token");
+          guard?.recordFailure(primaryRateKey, "token");
           logger.warn?.(
             "Host handshake rejected CLIENT_AUTH: token epoch mismatch",
             {
@@ -849,7 +996,7 @@ export function createHostHandshake(
         if (guard?.isPasscodePaused()) {
           logger.warn?.(
             "Host handshake rejected CLIENT_AUTH: passcode joins paused",
-            { roomId: options.roomId, peerRateKey: rateKey },
+            { roomId: options.roomId, peerRateKey: primaryRateKey },
           );
           throw new HandshakeError(
             "PASSCODE_PAUSED",
@@ -866,7 +1013,7 @@ export function createHostHandshake(
         authSecret = options.passcodeAuthKey;
       } else if (auth.authMode === "friend") {
         if (!options.isTrustedFriend?.(auth.clientIdentityPubB64)) {
-          guard?.recordFailure(rateKey, "friend");
+          guard?.recordFailure(primaryRateKey, "friend");
           logger.warn?.(
             "Host handshake rejected CLIENT_AUTH: peer not in friends list",
             {
@@ -876,38 +1023,14 @@ export function createHostHandshake(
           );
           throw new HandshakeError("AUTH_FAILED", "Not in host friends list");
         }
-        authSecret = Buffer.from(options.hostKeypair.publicKeyB64, "utf8");
+        authSecret = Buffer.alloc(0);
       } else {
+        guard?.recordFailure(primaryRateKey, safeAuthMode);
         logger.warn?.("Host handshake rejected CLIENT_AUTH: unsupported mode", {
           roomId: options.roomId,
         });
         throw new HandshakeError("MALFORMED", "Unsupported authMode");
       }
-
-      let guestKeyObj: KeyObject;
-      let ecdhShared: Buffer;
-      try {
-        guestKeyObj = spkiKeyFromRaw(guestEphPub, X25519_SPKI_PREFIX);
-        ecdhShared = crypto.diffieHellman({
-          privateKey: hostEphPriv,
-          publicKey: guestKeyObj,
-        });
-      } catch {
-        logger.warn?.(
-          "Host handshake rejected CLIENT_AUTH: invalid guest X25519 key",
-          { roomId: options.roomId },
-        );
-        throw new HandshakeError("MALFORMED", "Invalid guest X25519 key");
-      }
-
-      const transcriptHash = computeTranscriptHash({
-        roomId: options.roomId,
-        lookupId: options.lookupId,
-        hostEphPub,
-        guestEphPub,
-        connNonce,
-        roomSalt: options.roomSalt,
-      });
 
       const authKey = deriveHkdfKey(
         ecdhShared,
@@ -922,13 +1045,13 @@ export function createHostHandshake(
       );
 
       if (!crypto.timingSafeEqual(expectedClientProof, clientProof)) {
-        guard?.recordFailure(rateKey, auth.authMode);
+        guard?.recordFailure(primaryRateKey, auth.authMode);
         logger.warn?.(
           "Host handshake rejected CLIENT_AUTH: clientProof mismatch",
           {
             roomId: options.roomId,
             authMode: auth.authMode,
-            peerRateKey: rateKey,
+            peerRateKey: primaryRateKey,
           },
         );
         throw new HandshakeError(
@@ -937,7 +1060,7 @@ export function createHostHandshake(
         );
       }
 
-      guard?.recordSuccess(rateKey);
+      guard?.recordSuccess(primaryRateKey);
       const serverProof = computeHmacProof(authKey, "server", transcriptHash);
       const session = createLinkSession({
         role: "host",
@@ -975,7 +1098,7 @@ export type GuestHandshakeOptions = {
   expectedLookupId?: string;
   expectedHostPubKeyB64?: string;
   authMode: AuthMode;
-  authSecret: Buffer;
+  authSecret?: Buffer;
   tokenEpoch?: number;
   logger?: ListenTogetherLogger;
 };
@@ -1002,6 +1125,7 @@ export function createGuestHandshake(
     epoch: number;
     connNonce: Buffer;
     ecdhShared: Buffer;
+    authSecret: Buffer;
   } | null = null;
   let completed = false;
 
@@ -1134,6 +1258,28 @@ export function createGuestHandshake(
         throw new HandshakeError("MALFORMED", "Invalid host X25519 key");
       }
 
+      const guestIdentityPub = decodeStrictBase64Url(
+        options.guestKeypair.publicKeyB64,
+        32,
+      );
+      if (!guestIdentityPub) {
+        logger.warn?.(
+          "Guest handshake rejected HOST_HELLO: invalid guest identity key",
+          { roomId: hello.roomId },
+        );
+        throw new HandshakeError("MALFORMED", "Invalid guest identity key");
+      }
+
+      const effectiveAuthSecret =
+        options.authMode === "friend" ? Buffer.alloc(0) : options.authSecret;
+      if (!effectiveAuthSecret) {
+        logger.warn?.(
+          "Guest handshake rejected HOST_HELLO: missing authSecret",
+          { roomId: hello.roomId, authMode: options.authMode },
+        );
+        throw new HandshakeError("AUTH_FAILED", "Missing auth secret");
+      }
+
       const transcriptHash = computeTranscriptHash({
         roomId: hello.roomId,
         lookupId: hello.lookupId,
@@ -1141,15 +1287,20 @@ export function createGuestHandshake(
         guestEphPub,
         connNonce,
         roomSalt,
+        clientIdentityPub: guestIdentityPub,
       });
 
       const authKey = deriveHkdfKey(
         ecdhShared,
-        options.authSecret,
+        effectiveAuthSecret,
         transcriptHash,
         AUTH_HKDF_INFO,
       );
       const clientProof = computeHmacProof(authKey, "client", transcriptHash);
+      const clientIdentitySig = signEd25519(
+        buildClientIdentitySignaturePayload(transcriptHash),
+        options.guestKeypair.privateKey,
+      );
 
       pendingAuthKey = authKey;
       pendingTranscriptHash = transcriptHash;
@@ -1158,6 +1309,7 @@ export function createGuestHandshake(
         epoch: hello.epoch,
         connNonce,
         ecdhShared,
+        authSecret: effectiveAuthSecret,
       };
 
       logger.debug?.(
@@ -1172,6 +1324,7 @@ export function createGuestHandshake(
       const msg: ClientAuth = {
         type: "CLIENT_AUTH",
         clientIdentityPubB64: options.guestKeypair.publicKeyB64,
+        clientIdentitySigB64: clientIdentitySig.toString("base64url"),
         clientProofB64: clientProof.toString("base64url"),
         authMode: options.authMode,
       };
@@ -1235,7 +1388,7 @@ export function createGuestHandshake(
         epoch: pendingSessionParams.epoch,
         connNonce: pendingSessionParams.connNonce,
         ecdhShared: pendingSessionParams.ecdhShared,
-        authSecret: options.authSecret,
+        authSecret: pendingSessionParams.authSecret,
         transcriptHash: pendingTranscriptHash,
       });
       completed = true;

@@ -41,16 +41,15 @@ const hasDescription = computed(() => {
   return props.description && props.description.trim() !== "";
 });
 
-const fileInput = ref(null);
+const fileInput = ref<HTMLInputElement | null>(null);
 
 const selectOpen = ref(false);
 const selectedOption = computed(() => {
-  return props.optionsMap[props.modelValue as number];
+  return props.optionsMap?.[props.modelValue as number] ?? "";
 });
 
-// This function should be using ModelValue[T] but because it's bound to @click it doesn't interpret it as correct
-function select(optionKey: string) {
-  value.value = Number.parseInt(optionKey) as ModelValue[T];
+function select(optionKey: string | number) {
+  value.value = Number.parseInt(String(optionKey)) as ModelValue[T];
   selectOpen.value = false;
   emit("change");
 }
@@ -144,8 +143,9 @@ function select(optionKey: string) {
       >
       <div class="file-input-button">
         <button
+          type="button"
           class="choose"
-          @click="fileInput.click()"
+          @click="fileInput?.click()"
         >
           <span class="material-symbols-outlined">file_open</span>
         </button>
@@ -159,6 +159,7 @@ function select(optionKey: string) {
         >
         <button
           v-if="value"
+          type="button"
           class="remove"
           @click="$emit('clear')"
         >

@@ -18,6 +18,8 @@ import EventEmitter from "node:events";
 
 export type AppWindowType = "Base" | "Browser";
 export type AppWindowEventMap = {
+  ready: [];
+  closed: [];
   recreated: [];
   "electronwindow-will-resize": [Electron.Event, Rectangle, WillResizeDetails];
   "electronwindow-resize": [];
@@ -173,11 +175,9 @@ export class AppWindow<
 
     this.electronWindow = undefined;
     this.destroyed = true;
+    this.emit("closed");
   }
 
-  /**
-   * Creates the window
-   */
   public createWindow() {
     if (this.electronWindow)
       throw new Error(
@@ -216,9 +216,10 @@ export class AppWindow<
   }
 
   public detachView(view: AppView) {
-    if (this.activeViews[view.name].view != view) {
+    const active = this.activeViews[view.name];
+    if (!active || active.view !== view) {
       log.warn(
-        `Attempted to detach AppView '${this.name}' from ${this.name} but the provided view does not match the current view with the same name attached`,
+        `Attempted to detach AppView '${view.name}' from ${this.name} but the provided view is not attached`,
       );
       return;
     }
@@ -233,18 +234,29 @@ export class AppWindow<
    * @remarks Returns immediately if the window is already ready
    */
   public async ready(): Promise<void> {
-    if (!this.windowReady)
-      await new Promise<void>((resolve) => {
-        const interval = setInterval(() => {
-          if (this.windowReady) {
-            clearInterval(interval);
-            resolve();
-          }
-        }, 250);
-      });
+    if (this.windowReady) return;
+    if (this.destroyed) {
+      throw new Error(`AppWindow '${this.name}' was destroyed before becoming ready`);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        this.off("ready", onReady);
+        this.off("closed", onClosed);
+      };
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onClosed = () => {
+        cleanup();
+        reject(new Error(`AppWindow '${this.name}' closed before becoming ready`));
+      };
+      this.on("ready", onReady);
+      this.on("closed", onClosed);
+    });
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- This is OK to have as any
   public ipcOn(
     channel: string,
     listener: (event: IpcMainEvent, ...args: any[]) => void,
@@ -258,7 +270,6 @@ export class AppWindow<
 
     this.ipcEventProxy.on(channel, listener);
   }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- This is OK to have as any
   public ipcOff(
     channel: string,
     listener: (event: IpcMainEvent, ...args: any[]) => void,
@@ -435,7 +446,7 @@ export class AppWindow<
                 this.localViewReady
               ) {
                 this.electronWindow.show();
-                this.windowReady = true;
+                this.markWindowReady();
               }
             }
           });
@@ -452,7 +463,7 @@ export class AppWindow<
               !this.electronWindow.isDestroyed()
             ) {
               this.electronWindow.show();
-              this.windowReady = true;
+              this.markWindowReady();
             }
           });
         }
@@ -462,10 +473,10 @@ export class AppWindow<
         view.view._attachToWindow(this, view.index);
       }
       this.electronWindow.show();
-      this.windowReady = true;
+      this.markWindowReady();
     }
 
-    if (this.progressBar)
+    if (this.progressBar >= 0)
       this.electronWindow.setProgressBar(
         this.progressBar,
         this.progressBarOptions ?? undefined,
@@ -481,6 +492,11 @@ export class AppWindow<
     }
 
     this.initialCreation = false;
+  }
+
+  private markWindowReady() {
+    this.windowReady = true;
+    this.emit("ready");
   }
 
   private sendWindowControlsStateIpc() {
@@ -538,6 +554,7 @@ export class AppWindow<
         this.emit("recreated");
       } else {
         this.parentManager.destroyWindow(this);
+        this.emit("closed");
       }
     });
 

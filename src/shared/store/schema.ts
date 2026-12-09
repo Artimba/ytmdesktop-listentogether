@@ -85,10 +85,11 @@ export type StoreSchema = {
       privateKeyPem: string;
     } | null;
     persistentRoomId: string | null;
-    persistentQueue: QueueTrack[];
+    persistentQueue: Record<string, QueueTrack[]>;
     favoriteRooms: FavoriteRoomEntry[];
     recentRooms: FavoriteRoomEntry[];
     friends: FriendEntry[];
+    pendingFriendRemovals: string[];
   };
 };
 

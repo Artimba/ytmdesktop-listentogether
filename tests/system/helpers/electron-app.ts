@@ -186,6 +186,7 @@ export async function closeYtmdInstance(
     await withTimeout(
       instance.electronApp.evaluate(async () => {
         const ctx = (globalThis as any).__ytmdE2E;
+        ctx?.listenTogetherService?.cancelFriendProbesForQuit?.();
         await ctx?.listenTogetherService?.leaveRoom?.();
       }),
       5_000,
@@ -193,20 +194,35 @@ export async function closeYtmdInstance(
   } catch {
     // Ignore shutdown races
   }
+  const proc = instance.electronApp.process();
+  const forceKillProcessTree = () => {
+    if (process.platform !== "win32" && proc.pid) {
+      try {
+        process.kill(-proc.pid, "SIGKILL");
+        return;
+      } catch {
+        // Process group may already be gone or not a group leader; fall back below.
+      }
+    }
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // Ignore close errors
+    }
+  };
   try {
     const closed = await withTimeout(
       instance.electronApp.close().then(() => true),
       8_000,
     );
     if (!closed) {
-      instance.electronApp.process().kill("SIGKILL");
+      console.warn(
+        `[e2e] electronApp.close() timed out after 8000ms; killed process group ${proc.pid}`,
+      );
+      forceKillProcessTree();
     }
   } catch {
-    try {
-      instance.electronApp.process().kill("SIGKILL");
-    } catch {
-      // Ignore close errors
-    }
+    forceKillProcessTree();
   }
   try {
     fs.rmSync(instance.userDataDir, { recursive: true, force: true });
@@ -329,4 +345,74 @@ export async function simulateTrackUnavailable(
     },
     { videoId, reason },
   );
+}
+
+export interface PlaylistCatalogEntry {
+  title: string;
+  tracks: Array<{
+    videoId: string;
+    title: string;
+    author: string;
+    durationSec: number;
+    thumbnailUrl: string | null;
+  }>;
+}
+
+export async function mockPlaylistResolution(
+  instance: YtmdE2EInstance,
+  catalog: Record<string, PlaylistCatalogEntry>,
+): Promise<void> {
+  await instance.electronApp.evaluate(
+    (_electron, cat: Record<string, PlaylistCatalogEntry>) => {
+      const ctx = (globalThis as any).__ytmdE2E;
+      const svc = ctx.listenTogetherService as any;
+      svc.ensureProtectedApiPortReady = async () => {};
+      const origInvoke = svc.listenTogetherApi.invokeMessage.bind(
+        svc.listenTogetherApi,
+      );
+      svc.listenTogetherApi.invokeMessage = async (
+        name: string,
+        ...args: unknown[]
+      ) => {
+        if (name === "resolvePlaylistTracks") {
+          const payload = (args[0] ?? {}) as { playlistId?: string };
+          const playlistId = payload.playlistId ?? "";
+          const entry = cat[playlistId];
+          if (entry) {
+            return [
+              {
+                ok: true,
+                title: entry.title,
+                tracks: entry.tracks,
+              },
+            ];
+          }
+          return [{ ok: false, error: "NOT_FOUND" }];
+        }
+        return origInvoke(name, ...args);
+      };
+    },
+    catalog,
+  );
+}
+
+export async function triggerQuickAddPlaylist(
+  instance: YtmdE2EInstance,
+  playlistId: string,
+): Promise<void> {
+  await instance.electronApp.evaluate((_electron, pid: string) => {
+    const ctx = (globalThis as any).__ytmdE2E;
+    const svc = ctx.listenTogetherService as any;
+    svc.listenTogetherApi.emit("quickAddPlaylist", { playlistId: pid });
+  }, playlistId);
+}
+
+export async function addLocalPlaylistInRoom(
+  instance: YtmdE2EInstance,
+): Promise<{ ok: boolean; error?: string }> {
+  return instance.electronApp.evaluate(() => {
+    const ctx = (globalThis as any).__ytmdE2E;
+    const svc = ctx.listenTogetherService as any;
+    return svc.handleCommand({ type: "addLocalPlaylistToQueue" });
+  });
 }
