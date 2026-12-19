@@ -320,7 +320,9 @@ export default function setupListenTogether(
         isHost: locked && Boolean(params.isHost),
         canAddSongs: locked && Boolean(params.canAddSongs ?? params.isHost),
         currentRoomVideoId: locked
-          ? (params.currentRoomVideoId ?? prev.currentRoomVideoId)
+          ? params.currentRoomVideoId === undefined
+            ? prev.currentRoomVideoId
+            : params.currentRoomVideoId
           : null,
         listeningMode: nextListeningMode,
       };

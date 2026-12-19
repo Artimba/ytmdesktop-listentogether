@@ -363,6 +363,8 @@ export class HostSessionController implements RoomSessionRole {
           seekPosSec: options.initialPositionSec,
         });
       }
+    } else {
+      await ytmBridge.invokeViewSyncPlayback({ action: "pause", posSec: 0 });
     }
 
     return {
