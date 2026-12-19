@@ -31,8 +31,32 @@ jobs:
             gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --generate-notes
           fi
 
+  build-tailcat-wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Github checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: tailcat-wasm/go.mod
+          cache-dependency-path: tailcat-wasm/go.mod
+
+      - name: Build hardened tailcat WASM
+        run: node scripts/build-tailcat-wasm.mjs
+
+      - name: Upload tailcat WASM assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: tailcat-wasm
+          path: |
+            resources/bin/tailcat.wasm.gz
+            resources/bin/wasm_exec.js
+            resources/bin/tailcat-wasm.json
+
   build:
-    needs: prepare-release
+    needs: [prepare-release, build-tailcat-wasm]
     strategy:
       matrix:
         os:
@@ -62,11 +86,13 @@ jobs:
 
       - name: Install Linux build dependencies
         if: matrix.os.name == 'linux'
-        run: sudo apt-get install libdbus-1-dev pkg-config squashfs-tools -y
+        run: sudo apt-get update && sudo apt-get install libdbus-1-dev pkg-config squashfs-tools -y
 
-      - name: Verify bundled tailcat checksum
-        if: (matrix.os.name == 'linux' || matrix.os.name == 'windows') && matrix.os.arch == 'x64'
-        run: node scripts/fetch-tailcat.mjs --verify --platform ${{ matrix.os.name == 'windows' && 'win32' || 'linux' }} --arch x64
+      - name: Download tailcat WASM assets
+        uses: actions/download-artifact@v7
+        with:
+          name: tailcat-wasm
+          path: resources/bin
 
       - name: Sync package.json version to release tag
         shell: bash
