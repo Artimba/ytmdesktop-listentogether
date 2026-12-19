@@ -90,6 +90,12 @@ const config: ForgeConfig = {
           target: "main",
         },
         {
+          entry:
+            "src/main/services/listentogether/transport/tailcat-wasm-worker.ts",
+          config: "config/vite/main.ts",
+          target: "main",
+        },
+        {
           entry: "src/renderer/windows/main/preload.ts",
           config: "config/vite/preload/main_window.ts",
           target: "preload",
@@ -193,23 +199,45 @@ const config: ForgeConfig = {
         }),
       );
 
-      // Copy target-platform tailcat binary directly into the app's resources directory
-      const targetTailcatName =
-        platform === "win32" ? "tailcat.exe" : "tailcat";
-      const targetTailcatSrc = path.join(
+      // Prefer bundled cross-platform tailcat WASM assets (no native binary / firewall prompts).
+      // Fall back to the target-platform native binary only if WASM assets were not built.
+      const resourcesDir = path.dirname(buildPath);
+      const wasmGzSrc = path.join(
         __dirname,
         "resources",
         "bin",
-        targetTailcatName,
+        "tailcat.wasm.gz",
       );
-      if (existsSync(targetTailcatSrc)) {
-        const targetTailcatDest = path.join(
-          path.dirname(buildPath),
+      const wasmExecSrc = path.join(
+        __dirname,
+        "resources",
+        "bin",
+        "wasm_exec.js",
+      );
+      if (existsSync(wasmGzSrc) && existsSync(wasmExecSrc)) {
+        await fs.copyFile(
+          wasmGzSrc,
+          path.join(resourcesDir, "tailcat.wasm.gz"),
+        );
+        await fs.copyFile(
+          wasmExecSrc,
+          path.join(resourcesDir, "wasm_exec.js"),
+        );
+      } else {
+        const targetTailcatName =
+          platform === "win32" ? "tailcat.exe" : "tailcat";
+        const targetTailcatSrc = path.join(
+          __dirname,
+          "resources",
+          "bin",
           targetTailcatName,
         );
-        await fs.copyFile(targetTailcatSrc, targetTailcatDest);
-        if (platform !== "win32") {
-          await fs.chmod(targetTailcatDest, 0o755);
+        if (existsSync(targetTailcatSrc)) {
+          const targetTailcatDest = path.join(resourcesDir, targetTailcatName);
+          await fs.copyFile(targetTailcatSrc, targetTailcatDest);
+          if (platform !== "win32") {
+            await fs.chmod(targetTailcatDest, 0o755);
+          }
         }
       }
     },

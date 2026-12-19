@@ -23,7 +23,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:system": "playwright test",
-    "fetch:tailcat": "node scripts/fetch-tailcat.mjs"
+    "fetch:tailcat": "node scripts/fetch-tailcat.mjs",
+    "build:tailcat-wasm": "node scripts/build-tailcat-wasm.mjs"
   },
   "peerDependencies": {
     "electron-winstaller": "^5.4.0"

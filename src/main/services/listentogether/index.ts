@@ -63,7 +63,8 @@ import {
 } from "./session-role";
 import {
   DirectWsBrowser,
-  resolveTailcatBinary,
+  disposeTailcatWasmRuntime,
+  isTailcatRuntimeAvailable,
   type DirectWebSocketFactory,
   type DirectWsBrowserOptions,
   type DirectWsHostOptions,
@@ -521,6 +522,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
     void this.teardownActiveSession({ sendRoomEnded: true, unlockView: false });
     this.clearUiTimers();
     this.ytmBridge?.dispose();
+    void disposeTailcatWasmRuntime();
     this.logger.info?.("ListenTogetherService terminated");
   }
 
@@ -1867,7 +1869,7 @@ export default class ListenTogetherService extends EventEmitterService<ListenTog
     if (this.injectedDeps.resolveTailcatBinaryFn) {
       return Boolean(this.injectedDeps.resolveTailcatBinaryFn());
     }
-    return Boolean(resolveTailcatBinary());
+    return isTailcatRuntimeAvailable();
   }
 
   private startLanDiscovery(): void {

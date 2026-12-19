@@ -18,6 +18,14 @@ import {
 } from "~shared/listentogether/logger";
 import { isAllowedSignalingUrl } from "~shared/listentogether/protocol";
 import type { DirectWebSocketFactory } from "./direct-ws";
+import {
+  getDefaultWasmProbePool,
+  resolveTailcatWasmAssets,
+  resolveTailcatWasmWorkerPath,
+  resolveWasmDerpMapUrl,
+  TailcatWasmWorkerClient,
+  type TailcatWasmAssets,
+} from "./tailcat-wasm";
 import type { ITransport, TransportConnection } from "./types";
 import { createTransportConnection } from "./ws-connection";
 
@@ -114,6 +122,79 @@ export function resolveTailcatBinary(
   }
 
   return null;
+}
+
+function resolveWasmRuntimeForCall(options: {
+  binaryPath?: string;
+  hasCustomSpawn?: boolean;
+}): { assets: TailcatWasmAssets; workerPath: string } | null {
+  if (
+    options.binaryPath ||
+    options.hasCustomSpawn ||
+    process.env.YTMD_TAILCAT_BIN
+  ) {
+    return null;
+  }
+  const assets = resolveTailcatWasmAssets();
+  if (!assets) return null;
+  const workerPath = resolveTailcatWasmWorkerPath();
+  if (!workerPath) return null;
+  return { assets, workerPath };
+}
+
+export function isTailcatRuntimeAvailable(): boolean {
+  if (resolveWasmRuntimeForCall({})) {
+    return true;
+  }
+  return Boolean(resolveTailcatBinary());
+}
+
+function parseProbeStatusJson(raw: string): ProbeTailcatRoomStatusResult {
+  try {
+    const parsed = JSON.parse(raw) as {
+      ok?: boolean;
+      roomId?: unknown;
+      roomName?: unknown;
+      displayName?: unknown;
+      memberCount?: unknown;
+      trackTitle?: unknown;
+      positionSec?: unknown;
+      durationSec?: unknown;
+    };
+    return {
+      online: Boolean(parsed?.ok),
+      roomId:
+        typeof parsed?.roomId === "string" && parsed.roomId.trim()
+          ? parsed.roomId.trim()
+          : null,
+      roomName:
+        typeof parsed?.roomName === "string" && parsed.roomName.trim()
+          ? parsed.roomName.trim()
+          : null,
+      displayName:
+        typeof parsed?.displayName === "string" && parsed.displayName.trim()
+          ? parsed.displayName.trim().slice(0, 32)
+          : null,
+      memberCount:
+        typeof parsed?.memberCount === "number"
+          ? parsed.memberCount
+          : undefined,
+      trackTitle:
+        typeof parsed?.trackTitle === "string" && parsed.trackTitle.trim()
+          ? parsed.trackTitle.trim()
+          : null,
+      positionSec:
+        typeof parsed?.positionSec === "number"
+          ? parsed.positionSec
+          : undefined,
+      durationSec:
+        typeof parsed?.durationSec === "number"
+          ? parsed.durationSec
+          : undefined,
+    };
+  } catch {
+    return { online: false };
+  }
 }
 
 function isValidPort(port: number): boolean {
@@ -232,13 +313,16 @@ export type TailcatHostSidecarStartOptions = {
 export class TailcatHostSidecar {
   private readonly binaryPath?: string;
   private readonly spawnFn: TailcatSpawnFn;
+  private readonly hasCustomSpawn: boolean;
   private readonly logger: ListenTogetherLogger;
   private child: TailcatChildProcess | null = null;
   private genkeyChild: TailcatChildProcess | null = null;
+  private wasmClient: TailcatWasmWorkerClient | null = null;
   private stopPromise: Promise<void> | null = null;
 
   constructor(options: TailcatHostSidecarOptions = {}) {
     this.binaryPath = options.binaryPath;
+    this.hasCustomSpawn = Boolean(options.spawnFn);
     this.spawnFn =
       options.spawnFn ??
       ((command, args, spawnOpts) => nodeSpawn(command, args, spawnOpts));
@@ -248,13 +332,21 @@ export class TailcatHostSidecar {
   public async start(
     options: TailcatHostSidecarStartOptions,
   ): Promise<{ tcAddress: string; remotePort: number }> {
-    if (this.child) {
+    if (this.child || this.wasmClient) {
       throw new Error("TailcatHostSidecar already started");
     }
     if (!isValidPort(options.localPort)) {
       throw new Error(
         `Invalid localPort for tailcat serve: ${options.localPort}`,
       );
+    }
+
+    const wasmRuntime = resolveWasmRuntimeForCall({
+      binaryPath: this.binaryPath,
+      hasCustomSpawn: this.hasCustomSpawn,
+    });
+    if (wasmRuntime) {
+      return this.startWasm(options, wasmRuntime);
     }
 
     const bin = this.binaryPath ?? resolveTailcatBinary();
@@ -458,6 +550,102 @@ export class TailcatHostSidecar {
     );
   }
 
+  private async startWasm(
+    options: TailcatHostSidecarStartOptions,
+    wasmRuntime: { assets: TailcatWasmAssets; workerPath: string },
+  ): Promise<{ tcAddress: string; remotePort: number }> {
+    if (
+      options.derpMapUrl &&
+      !isAllowedSignalingUrl(options.derpMapUrl, false, this.logger)
+    ) {
+      throw new Error("Invalid Tailcat DERP map URL");
+    }
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_SIDECAR_START_TIMEOUT_MS;
+    const remotePort = options.remotePort ?? DEFAULT_TAILCAT_REMOTE_PORT;
+
+    let privateKey: string | undefined;
+    let keyFile: string | null = null;
+    if (options.stateDir) {
+      try {
+        fs.mkdirSync(options.stateDir, { recursive: true, mode: 0o700 });
+        try {
+          fs.chmodSync(options.stateDir, 0o700);
+        } catch {
+          // ignore on non-POSIX filesystems
+        }
+        keyFile = path.join(options.stateDir, "host.private.json");
+        if (fs.existsSync(keyFile)) {
+          privateKey = fs.readFileSync(keyFile, "utf8");
+        }
+      } catch (err) {
+        this.logger.warn?.(
+          "Failed to prepare persistent Tailcat WASM key; using ephemeral key",
+          { error: err instanceof Error ? err.message : String(err) },
+        );
+      }
+    }
+
+    const derpMapUrl = await resolveWasmDerpMapUrl(
+      options.derpMapUrl,
+      this.logger,
+    );
+    const client = new TailcatWasmWorkerClient(
+      wasmRuntime.assets,
+      wasmRuntime.workerPath,
+    );
+    this.wasmClient = client;
+
+    try {
+      const res = await client.request<{
+        addr: string;
+        privateKeyJSON: string;
+      }>(
+        {
+          type: "listen",
+          derpMapUrl,
+          localPort: options.localPort,
+          privateKey,
+          timeoutMs,
+        },
+        timeoutMs + 5_000,
+      );
+
+      if (!TAILCAT_ADDR_STRICT_RE.test(res.addr)) {
+        throw new Error("Invalid Tailcat capability address returned by WASM");
+      }
+
+      if (keyFile && res.privateKeyJSON && res.privateKeyJSON !== privateKey) {
+        try {
+          fs.writeFileSync(keyFile, res.privateKeyJSON, {
+            encoding: "utf8",
+            mode: 0o600,
+          });
+          try {
+            fs.chmodSync(keyFile, 0o600);
+          } catch {
+            // ignore on non-POSIX filesystems
+          }
+        } catch (err) {
+          this.logger.warn?.("Failed to persist Tailcat WASM private key", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      this.logger.info?.("TailcatHostSidecar ready (WASM)", {
+        remotePort,
+      });
+      return { tcAddress: res.addr, remotePort };
+    } catch (err) {
+      if (this.wasmClient === client) {
+        this.wasmClient = null;
+      }
+      await client.terminate();
+      throw err;
+    }
+  }
+
   public stop(): Promise<void> {
     if (this.genkeyChild) {
       const gk = this.genkeyChild;
@@ -467,20 +655,29 @@ export class TailcatHostSidecar {
     if (this.stopPromise) {
       return this.stopPromise;
     }
+    const wasmClient = this.wasmClient;
+    this.wasmClient = null;
     const child = this.child;
     this.child = null;
-    if (!child) {
+    if (!child && !wasmClient) {
       return Promise.resolve();
     }
 
-    const promise = terminateChildAsync(
-      child,
-      DEFAULT_STOP_KILL_GRACE_MS,
-    ).finally(() => {
-      if (this.stopPromise === promise) {
-        this.stopPromise = null;
-      }
-    });
+    const tasks: Promise<void>[] = [];
+    if (wasmClient) {
+      tasks.push(wasmClient.terminate());
+    }
+    if (child) {
+      tasks.push(terminateChildAsync(child, DEFAULT_STOP_KILL_GRACE_MS));
+    }
+
+    const promise = Promise.all(tasks)
+      .then(() => undefined)
+      .finally(() => {
+        if (this.stopPromise === promise) {
+          this.stopPromise = null;
+        }
+      });
     this.stopPromise = promise;
     return promise;
   }
@@ -511,12 +708,14 @@ export class TailcatWsTransport implements ITransport {
   private readonly timeoutMs: number;
   private readonly binaryPath?: string;
   private readonly spawnFn: TailcatSpawnFn;
+  private readonly hasCustomSpawn: boolean;
   private readonly createWebSocket?: DirectWebSocketFactory;
   private readonly allocateLocalPort: () => Promise<number>;
   private readonly logger: ListenTogetherLogger;
 
   private activeController: AbortController | null = null;
   private activeChild: TailcatChildProcess | null = null;
+  private activeWasmClient: TailcatWasmWorkerClient | null = null;
   private activeConn: TransportConnection | null = null;
 
   constructor(options: TailcatWsTransportOptions) {
@@ -525,6 +724,7 @@ export class TailcatWsTransport implements ITransport {
     this.derpMapUrl = options.derpMapUrl;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_FORWARD_TIMEOUT_MS;
     this.binaryPath = options.binaryPath;
+    this.hasCustomSpawn = Boolean(options.spawnFn);
     this.spawnFn =
       options.spawnFn ??
       ((command, args, spawnOpts) => nodeSpawn(command, args, spawnOpts));
@@ -543,6 +743,14 @@ export class TailcatWsTransport implements ITransport {
     }
     if (!isValidPort(this.remotePort)) {
       throw new Error(`Invalid Tailcat remote port: ${this.remotePort}`);
+    }
+
+    const wasmRuntime = resolveWasmRuntimeForCall({
+      binaryPath: this.binaryPath,
+      hasCustomSpawn: this.hasCustomSpawn,
+    });
+    if (wasmRuntime) {
+      return this.connectWasm(wasmRuntime, signal);
     }
 
     const bin = this.binaryPath ?? resolveTailcatBinary();
@@ -859,9 +1067,142 @@ export class TailcatWsTransport implements ITransport {
     return conn;
   }
 
+  private async connectWasm(
+    wasmRuntime: { assets: TailcatWasmAssets; workerPath: string },
+    signal?: AbortSignal,
+  ): Promise<TransportConnection> {
+    if (
+      this.derpMapUrl &&
+      !isAllowedSignalingUrl(this.derpMapUrl, false, this.logger)
+    ) {
+      throw new Error("Invalid Tailcat DERP map URL");
+    }
+
+    const controller = new AbortController();
+    this.activeController = controller;
+    const onExternalAbort = () => controller.abort();
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    let wasmClient: TailcatWasmWorkerClient | null = null;
+    try {
+      const derpMapUrl = await resolveWasmDerpMapUrl(
+        this.derpMapUrl,
+        this.logger,
+      );
+      if (controller.signal.aborted) {
+        throw new Error("Tailcat WebSocket connection aborted");
+      }
+
+      wasmClient = new TailcatWasmWorkerClient(
+        wasmRuntime.assets,
+        wasmRuntime.workerPath,
+      );
+      this.activeWasmClient = wasmClient;
+
+      const { localPort } = await wasmClient.request<{
+        forwardId: number;
+        localPort: number;
+      }>(
+        {
+          type: "startForward",
+          tcAddress: this.tcAddress,
+          remotePort: this.remotePort,
+          derpMapUrl,
+          timeoutMs: this.timeoutMs,
+        },
+        this.timeoutMs + 2_000,
+        controller.signal,
+      );
+
+      if (controller.signal.aborted) {
+        throw new Error("Tailcat WebSocket connection aborted");
+      }
+
+      const makeWs =
+        this.createWebSocket ?? ((url, opts) => new WebSocket(url, opts));
+      const ws = await new Promise<WebSocket>((resolve, reject) => {
+        const socket = makeWs(`ws://127.0.0.1:${localPort}/`, {
+          handshakeTimeout: this.timeoutMs > 0 ? this.timeoutMs : 10_000,
+        });
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          try {
+            socket.terminate();
+          } catch {
+            // ignore
+          }
+          reject(new Error("Tailcat WebSocket connection aborted"));
+        };
+        const cleanup = () => {
+          controller.signal.removeEventListener("abort", onAbort);
+          socket.off("open", onOpen);
+          socket.off("error", onError);
+          socket.off("close", onClose);
+        };
+        const onOpen = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(socket);
+        };
+        const onError = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+        const onClose = (code: number) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error(`Tailcat WebSocket closed before open (${code})`));
+        };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        socket.once("open", onOpen);
+        socket.once("error", onError);
+        socket.once("close", onClose);
+      });
+
+      const activeClient = wasmClient;
+      const { conn } = createTransportConnection(ws, {
+        id: `tailcat-wasm-${crypto.randomUUID()}`,
+        mode: "tailcat",
+        remoteLabel: "tailcat:redacted",
+        onClose: () => {
+          if (this.activeWasmClient === activeClient) {
+            this.activeWasmClient = null;
+          }
+          void activeClient.terminate();
+        },
+      });
+      this.activeConn = conn;
+      return conn;
+    } catch (err) {
+      if (wasmClient) {
+        if (this.activeWasmClient === wasmClient) {
+          this.activeWasmClient = null;
+        }
+        void wasmClient.terminate();
+      }
+      throw err;
+    } finally {
+      signal?.removeEventListener("abort", onExternalAbort);
+      if (this.activeController === controller) {
+        this.activeController = null;
+      }
+    }
+  }
+
   public close(): void {
     this.activeController?.abort();
     this.activeConn?.close();
+    if (this.activeWasmClient) {
+      const client = this.activeWasmClient;
+      this.activeWasmClient = null;
+      void client.terminate();
+    }
     if (this.activeChild) {
       const child = this.activeChild;
       this.activeChild = null;
@@ -904,16 +1245,47 @@ export async function probeTailcatRoomStatus(options: {
     });
     return { online: false };
   }
-  const bin = options.binaryPath ?? resolveTailcatBinary();
-  if (!bin) {
-    options.logger?.warn?.("probeTailcatRoomStatus failed: tailcat binary not found");
-    return { online: false };
-  }
-
   if (
     options.derpMapUrl &&
     !isAllowedSignalingUrl(options.derpMapUrl, false, options.logger)
   ) {
+    return { online: false };
+  }
+
+  const wasmRuntime = resolveWasmRuntimeForCall({
+    binaryPath: options.binaryPath,
+    hasCustomSpawn: Boolean(options.spawnFn),
+  });
+  if (wasmRuntime) {
+    try {
+      const derpMapUrl = await resolveWasmDerpMapUrl(
+        options.derpMapUrl,
+        options.logger,
+      );
+      if (options.signal?.aborted) {
+        return { online: false };
+      }
+      const res = await getDefaultWasmProbePool(options.logger).probe({
+        assets: wasmRuntime.assets,
+        workerPath: wasmRuntime.workerPath,
+        tcAddress: options.tcAddress,
+        remotePort: options.remotePort,
+        derpMapUrl,
+        timeoutMs: options.timeoutMs ?? 4_500,
+        signal: options.signal,
+      });
+      if (res.statusCode !== 200 || !res.body) {
+        return { online: false };
+      }
+      return parseProbeStatusJson(res.body);
+    } catch {
+      return { online: false };
+    }
+  }
+
+  const bin = options.binaryPath ?? resolveTailcatBinary();
+  if (!bin) {
+    options.logger?.warn?.("probeTailcatRoomStatus failed: tailcat binary not found");
     return { online: false };
   }
 
@@ -1037,53 +1409,7 @@ export async function probeTailcatRoomStatus(options: {
             raw += chunk;
           });
           res.on("end", () => {
-            try {
-              const parsed = JSON.parse(raw) as {
-                ok?: boolean;
-                roomId?: unknown;
-                roomName?: unknown;
-                displayName?: unknown;
-                memberCount?: unknown;
-                trackTitle?: unknown;
-                positionSec?: unknown;
-                durationSec?: unknown;
-              };
-              finish({
-                online: Boolean(parsed?.ok),
-                roomId:
-                  typeof parsed?.roomId === "string" && parsed.roomId.trim()
-                    ? parsed.roomId.trim()
-                    : null,
-                roomName:
-                  typeof parsed?.roomName === "string" && parsed.roomName.trim()
-                    ? parsed.roomName.trim()
-                    : null,
-                displayName:
-                  typeof parsed?.displayName === "string" &&
-                  parsed.displayName.trim()
-                    ? parsed.displayName.trim().slice(0, 32)
-                    : null,
-                memberCount:
-                  typeof parsed?.memberCount === "number"
-                    ? parsed.memberCount
-                    : undefined,
-                trackTitle:
-                  typeof parsed?.trackTitle === "string" &&
-                  parsed.trackTitle.trim()
-                    ? parsed.trackTitle.trim()
-                    : null,
-                positionSec:
-                  typeof parsed?.positionSec === "number"
-                    ? parsed.positionSec
-                    : undefined,
-                durationSec:
-                  typeof parsed?.durationSec === "number"
-                    ? parsed.durationSec
-                    : undefined,
-              });
-            } catch {
-              finish({ online: false });
-            }
+            finish(parseProbeStatusJson(raw));
           });
         },
       );
