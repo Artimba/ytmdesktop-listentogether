@@ -23,6 +23,7 @@ import {
   resolveTailcatWasmAssets,
   resolveTailcatWasmWorkerPath,
   resolveWasmDerpMapUrl,
+  resolveWasmFullDerpMapUrl,
   TailcatWasmWorkerClient,
   type TailcatWasmAssets,
 } from "./tailcat-wasm";
@@ -197,6 +198,235 @@ function parseProbeStatusJson(raw: string): ProbeTailcatRoomStatusResult {
   }
 }
 
+export function extractPersistedKeyRegionId(
+  privateKeyJson: string | undefined,
+): number | null {
+  if (!privateKeyJson) return null;
+  try {
+    const parsed = JSON.parse(privateKeyJson) as {
+      Public?: { RegionID?: unknown };
+    };
+    const regionId = parsed?.Public?.RegionID;
+    return typeof regionId === "number" && Number.isInteger(regionId)
+      ? regionId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPersistedKeyRegionId(
+  privateKeyJson: string,
+): string | null {
+  try {
+    const parsed = JSON.parse(privateKeyJson) as {
+      Public?: Record<string, unknown>;
+    };
+    if (!parsed || typeof parsed !== "object" || !parsed.Public || typeof parsed.Public !== "object") {
+      return null;
+    }
+    parsed.Public.RegionID = -1;
+    return JSON.stringify(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function readCborArg(
+  bytes: Uint8Array,
+  state: { offset: number },
+  ai: number,
+): number | null {
+  if (ai < 24) return ai;
+  if (ai === 24) {
+    if (state.offset + 1 > bytes.length) return null;
+    return bytes[state.offset++];
+  }
+  if (ai === 25) {
+    if (state.offset + 2 > bytes.length) return null;
+    const val = (bytes[state.offset] << 8) | bytes[state.offset + 1];
+    state.offset += 2;
+    return val;
+  }
+  if (ai === 26) {
+    if (state.offset + 4 > bytes.length) return null;
+    const val =
+      ((bytes[state.offset] << 24) >>> 0) +
+      (bytes[state.offset + 1] << 16) +
+      (bytes[state.offset + 2] << 8) +
+      bytes[state.offset + 3];
+    state.offset += 4;
+    return val;
+  }
+  if (ai === 27) {
+    if (state.offset + 8 > bytes.length) return null;
+    let val = 0;
+    for (let i = 0; i < 8; i++) {
+      val = val * 256 + bytes[state.offset++];
+      if (!Number.isSafeInteger(val)) return null;
+    }
+    return val;
+  }
+  return null;
+}
+
+function readCborTextString(
+  bytes: Uint8Array,
+  state: { offset: number },
+): string | null {
+  if (state.offset >= bytes.length) return null;
+  const initial = bytes[state.offset++];
+  if (initial >> 5 !== 3) return null;
+  const len = readCborArg(bytes, state, initial & 0x1f);
+  if (len === null || state.offset + len > bytes.length) return null;
+  const text = Buffer.from(bytes.subarray(state.offset, state.offset + len)).toString("utf8");
+  state.offset += len;
+  return text;
+}
+
+function skipCborItem(
+  bytes: Uint8Array,
+  state: { offset: number },
+  depth = 0,
+): boolean {
+  if (depth > 8 || state.offset >= bytes.length) return false;
+  const initial = bytes[state.offset++];
+  const major = initial >> 5;
+  const ai = initial & 0x1f;
+
+  if (major === 0 || major === 1) {
+    return readCborArg(bytes, state, ai) !== null;
+  }
+  if (major === 2 || major === 3) {
+    const len = readCborArg(bytes, state, ai);
+    if (len === null || state.offset + len > bytes.length) return false;
+    state.offset += len;
+    return true;
+  }
+  if (major === 4) {
+    const count = readCborArg(bytes, state, ai);
+    if (count === null) return false;
+    for (let i = 0; i < count; i++) {
+      if (!skipCborItem(bytes, state, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (major === 5) {
+    const count = readCborArg(bytes, state, ai);
+    if (count === null) return false;
+    for (let i = 0; i < count; i++) {
+      if (!skipCborItem(bytes, state, depth + 1)) return false;
+      if (!skipCborItem(bytes, state, depth + 1)) return false;
+    }
+    return true;
+  }
+  if (major === 6) {
+    if (readCborArg(bytes, state, ai) === null) return false;
+    return skipCborItem(bytes, state, depth + 1);
+  }
+  if (major === 7) {
+    if (ai < 24) return true;
+    if (ai === 24) {
+      if (state.offset + 1 > bytes.length) return false;
+      state.offset += 1;
+      return true;
+    }
+    if (ai === 25) {
+      if (state.offset + 2 > bytes.length) return false;
+      state.offset += 2;
+      return true;
+    }
+    if (ai === 26) {
+      if (state.offset + 4 > bytes.length) return false;
+      state.offset += 4;
+      return true;
+    }
+    if (ai === 27) {
+      if (state.offset + 8 > bytes.length) return false;
+      state.offset += 8;
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function readRawRegionIdFromTcAddress(tcAddress: string): number | null {
+  if (!tcAddress.startsWith("tc")) return null;
+  const encoded = tcAddress.slice(2);
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length % 4 === 1) {
+    return null;
+  }
+  const padded = encoded
+    .replace(/-/g, "+")
+    .replace(/_/g, "/")
+    .padEnd(Math.ceil(encoded.length / 4) * 4, "=");
+  let bytes: Buffer;
+  try {
+    bytes = Buffer.from(padded, "base64");
+  } catch {
+    return null;
+  }
+  if (bytes.length === 0) return null;
+
+  const state = { offset: 0 };
+  const initial = bytes[state.offset++];
+  if (initial >> 5 !== 5) return null;
+  const pairCount = readCborArg(bytes, state, initial & 0x1f);
+  if (pairCount === null) return null;
+
+  for (let i = 0; i < pairCount; i++) {
+    if (state.offset >= bytes.length) return null;
+    const keyMajor = bytes[state.offset] >> 5;
+    let key: string | null = null;
+    if (keyMajor === 3) {
+      key = readCborTextString(bytes, state);
+      if (key === null) return null;
+    } else if (!skipCborItem(bytes, state)) {
+      return null;
+    }
+
+    if (key === "i") {
+      if (state.offset >= bytes.length) return null;
+      const valInitial = bytes[state.offset++];
+      const valMajor = valInitial >> 5;
+      const arg = readCborArg(bytes, state, valInitial & 0x1f);
+      if (arg === null) return null;
+      if (valMajor === 0) {
+        return arg;
+      }
+      if (valMajor === 1) {
+        return -1 - arg;
+      }
+      return null;
+    }
+
+    if (!skipCborItem(bytes, state)) {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Decodes a `tc...` capability address's top-level CBOR map and returns the
+ * positive integer DERP `RegionID` stored under key `"i"`, or `null` if absent,
+ * non-positive, or malformed.
+ */
+export function extractRegionIdFromTcAddress(tcAddress: string): number | null {
+  const raw = readRawRegionIdFromTcAddress(tcAddress);
+  return raw !== null && raw > 0 ? raw : null;
+}
+
+/**
+ * Returns `true` only when `tcAddress` is a valid CBOR `tc...` map whose
+ * explicit `"i"` (`RegionID`) field is `<= 0` (e.g. `-1` unpinned).
+ */
+export function isUnpinnedTcAddress(tcAddress: string): boolean {
+  const raw = readRawRegionIdFromTcAddress(tcAddress);
+  return raw !== null && raw <= 0;
+}
+
 function isValidPort(port: number): boolean {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
@@ -364,6 +594,7 @@ export class TailcatHostSidecar {
     }
 
     let keyArg = "--key=new";
+    let keyFile: string | null = null;
     if (options.stateDir) {
       try {
         fs.mkdirSync(options.stateDir, { recursive: true, mode: 0o700 });
@@ -372,21 +603,28 @@ export class TailcatHostSidecar {
         } catch {
           // ignore chmod failures on non-POSIX filesystems
         }
-        const keyFile = path.join(options.stateDir, "host.private.json");
+        keyFile = path.join(options.stateDir, "host.private.json");
         if (!fs.existsSync(keyFile)) {
-          await new Promise<void>((resolveGen, rejectGen) => {
-            const gk = execFile(
-              bin,
-              ["genkey", `--key=${keyFile}`],
-              { env, timeout: 30_000, windowsHide: true },
-              (err) => {
-                if (this.genkeyChild === gk) this.genkeyChild = null;
-                if (err) rejectGen(err);
-                else resolveGen();
-              },
-            );
-            this.genkeyChild = gk;
-          });
+          const genkeyFile = keyFile;
+          const runGenkey = (genArgs: string[]) =>
+            new Promise<void>((resolveGen, rejectGen) => {
+              const gk = execFile(
+                bin,
+                genArgs,
+                { env, timeout: 30_000, windowsHide: true },
+                (err) => {
+                  if (this.genkeyChild === gk) this.genkeyChild = null;
+                  if (err) rejectGen(err);
+                  else resolveGen();
+                },
+              );
+              this.genkeyChild = gk;
+            });
+          try {
+            await runGenkey(["genkey", "--fixed-region", `--key=${genkeyFile}`]);
+          } catch {
+            await runGenkey(["genkey", `--key=${genkeyFile}`]);
+          }
         }
         if (fs.existsSync(keyFile)) {
           try {
@@ -397,6 +635,7 @@ export class TailcatHostSidecar {
           keyArg = `--key=${keyFile}`;
         }
       } catch (err) {
+        keyFile = null;
         this.logger.warn?.(
           "Failed to prepare persistent Tailcat key; falling back to --key=new",
           { error: err instanceof Error ? err.message : String(err) },
@@ -468,6 +707,41 @@ export class TailcatHostSidecar {
           if (settled) return;
           settled = true;
           cleanupStartup();
+
+          if (keyFile && fs.existsSync(keyFile)) {
+            try {
+              const rawKey = fs.readFileSync(keyFile, "utf8");
+              const savedRegionId = extractPersistedKeyRegionId(rawKey);
+              if (savedRegionId !== null && savedRegionId <= 0) {
+                const regionId = extractRegionIdFromTcAddress(tcAddress);
+                if (regionId !== null && regionId > 0) {
+                  const parsed = JSON.parse(rawKey) as {
+                    Public?: Record<string, unknown>;
+                  };
+                  if (parsed?.Public && typeof parsed.Public === "object") {
+                    parsed.Public.RegionID = regionId;
+                    fs.writeFileSync(
+                      keyFile,
+                      `${JSON.stringify(parsed, null, 2)}\n`,
+                      { encoding: "utf8", mode: 0o600 },
+                    );
+                    try {
+                      fs.chmodSync(keyFile, 0o600);
+                    } catch {
+                      // ignore chmod failures on non-POSIX filesystems
+                    }
+                    this.logger.info?.("Pinned legacy Tailcat host key region", {
+                      regionId,
+                    });
+                  }
+                }
+              }
+            } catch (err) {
+              this.logger.warn?.("Failed to pin legacy Tailcat host key region", {
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
 
           child.on("error", (err) => {
             this.logger.warn?.("TailcatHostSidecar process error", {
@@ -586,30 +860,84 @@ export class TailcatHostSidecar {
       }
     }
 
-    const derpMapUrl = await resolveWasmDerpMapUrl(
-      options.derpMapUrl,
-      this.logger,
-    );
     const client = new TailcatWasmWorkerClient(
       wasmRuntime.assets,
       wasmRuntime.workerPath,
+      undefined,
+      this.logger,
     );
     this.wasmClient = client;
 
     try {
-      const res = await client.request<{
+      const savedRegionId = extractPersistedKeyRegionId(privateKey);
+      let res: {
         addr: string;
         privateKeyJSON: string;
-      }>(
-        {
-          type: "listen",
-          derpMapUrl,
-          localPort: options.localPort,
-          privateKey,
-          timeoutMs,
-        },
-        timeoutMs + 5_000,
-      );
+      };
+
+      if (savedRegionId !== null && savedRegionId > 0 && privateKey) {
+        try {
+          res = await client.request<{
+            addr: string;
+            privateKeyJSON: string;
+          }>(
+            {
+              type: "listen",
+              derpMapUrl: resolveWasmFullDerpMapUrl(options.derpMapUrl),
+              localPort: options.localPort,
+              privateKey,
+              timeoutMs,
+            },
+            timeoutMs + 5_000,
+          );
+        } catch (err) {
+          this.logger.warn?.(
+            "Persisted Tailcat WASM region failed to expand; re-selecting optimal region",
+            {
+              regionId: savedRegionId,
+              error: redactInviteUrl(
+                err instanceof Error ? err.message : String(err),
+              ),
+            },
+          );
+          const resetPrivateKey = clearPersistedKeyRegionId(privateKey) ?? undefined;
+          const derpMapUrl = await resolveWasmDerpMapUrl(
+            options.derpMapUrl,
+            this.logger,
+          );
+          res = await client.request<{
+            addr: string;
+            privateKeyJSON: string;
+          }>(
+            {
+              type: "listen",
+              derpMapUrl,
+              localPort: options.localPort,
+              privateKey: resetPrivateKey,
+              timeoutMs,
+            },
+            timeoutMs + 5_000,
+          );
+        }
+      } else {
+        const derpMapUrl = await resolveWasmDerpMapUrl(
+          options.derpMapUrl,
+          this.logger,
+        );
+        res = await client.request<{
+          addr: string;
+          privateKeyJSON: string;
+        }>(
+          {
+            type: "listen",
+            derpMapUrl,
+            localPort: options.localPort,
+            privateKey,
+            timeoutMs,
+          },
+          timeoutMs + 5_000,
+        );
+      }
 
       if (!TAILCAT_ADDR_STRICT_RE.test(res.addr)) {
         throw new Error("Invalid Tailcat capability address returned by WASM");
@@ -1085,10 +1413,7 @@ export class TailcatWsTransport implements ITransport {
 
     let wasmClient: TailcatWasmWorkerClient | null = null;
     try {
-      const derpMapUrl = await resolveWasmDerpMapUrl(
-        this.derpMapUrl,
-        this.logger,
-      );
+      const derpMapUrl = resolveWasmFullDerpMapUrl(this.derpMapUrl);
       if (controller.signal.aborted) {
         throw new Error("Tailcat WebSocket connection aborted");
       }
@@ -1096,6 +1421,8 @@ export class TailcatWsTransport implements ITransport {
       wasmClient = new TailcatWasmWorkerClient(
         wasmRuntime.assets,
         wasmRuntime.workerPath,
+        undefined,
+        this.logger,
       );
       this.activeWasmClient = wasmClient;
 
@@ -1123,11 +1450,15 @@ export class TailcatWsTransport implements ITransport {
       const ws = await new Promise<WebSocket>((resolve, reject) => {
         const socket = makeWs(`ws://127.0.0.1:${localPort}/`, {
           handshakeTimeout: this.timeoutMs > 0 ? this.timeoutMs : 10_000,
+          followRedirects: false,
+          maxRedirects: 0,
+          skipUTF8Validation: true,
         });
         let settled = false;
         const onAbort = () => {
           if (settled) return;
           settled = true;
+          socket.on("error", () => {});
           try {
             socket.terminate();
           } catch {
@@ -1145,6 +1476,7 @@ export class TailcatWsTransport implements ITransport {
           if (settled) return;
           settled = true;
           cleanup();
+          socket.on("error", () => {});
           resolve(socket);
         };
         const onError = (err: Error) => {
@@ -1258,10 +1590,7 @@ export async function probeTailcatRoomStatus(options: {
   });
   if (wasmRuntime) {
     try {
-      const derpMapUrl = await resolveWasmDerpMapUrl(
-        options.derpMapUrl,
-        options.logger,
-      );
+      const derpMapUrl = resolveWasmFullDerpMapUrl(options.derpMapUrl);
       if (options.signal?.aborted) {
         return { online: false };
       }
@@ -1278,7 +1607,11 @@ export async function probeTailcatRoomStatus(options: {
         return { online: false };
       }
       return parseProbeStatusJson(res.body);
-    } catch {
+    } catch (err) {
+      options.logger?.debug?.("probeTailcatRoomStatus (WASM) failed", {
+        remotePort: options.remotePort,
+        error: redactInviteUrl(err instanceof Error ? err.message : String(err)),
+      });
       return { online: false };
     }
   }

@@ -11,6 +11,10 @@ import { isAllowedSignalingUrl, type QueueTrack } from "~shared/listentogether/p
 import type ConfigStore from "../configstore";
 import { generateEd25519Keypair, type Ed25519Keypair } from "./crypto";
 import { extractRelayHost } from "./session-role";
+import {
+  extractRegionIdFromTcAddress,
+  isUnpinnedTcAddress,
+} from "./transport";
 
 export interface ListenTogetherPersistenceDeps {
   configStore: ConfigStore;
@@ -393,11 +397,22 @@ export class ListenTogetherPersistence {
     tcPort?: number | null;
   }): void {
     const existing = this.friends.find((f) => f.pubKeyB64 === entry.pubKeyB64);
+    const incomingTc = entry.tcAddress ?? null;
+    const preserveExistingTc = Boolean(
+      incomingTc &&
+        existing?.tcAddress &&
+        isUnpinnedTcAddress(incomingTc) &&
+        extractRegionIdFromTcAddress(existing.tcAddress) !== null,
+    );
     const updated: FriendEntry = {
       pubKeyB64: entry.pubKeyB64,
       displayName: entry.displayName.trim().slice(0, 32) || "Friend",
-      tcAddress: entry.tcAddress ?? existing?.tcAddress ?? null,
-      tcPort: entry.tcPort ?? existing?.tcPort ?? null,
+      tcAddress: preserveExistingTc
+        ? existing!.tcAddress
+        : (entry.tcAddress ?? existing?.tcAddress ?? null),
+      tcPort: preserveExistingTc
+        ? existing!.tcPort
+        : (entry.tcPort ?? existing?.tcPort ?? null),
       addedAtMs: existing?.addedAtMs ?? this.nowMs(),
       status: existing?.status ?? "unknown",
       roomId: existing?.roomId ?? null,

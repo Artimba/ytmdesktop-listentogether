@@ -4,11 +4,12 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import {
   noopLogger,
+  redactInviteUrl,
   type ListenTogetherLogger,
 } from "~shared/listentogether/logger";
 
-export const DEFAULT_TAILSCALE_DERPMAP_URL =
-  "https://controlplane.tailscale.com/derpmap/default";
+export const DEFAULT_TAILCAT_DERPMAP_URL = "https://tailcat.dev/derpmap.json";
+export const DEFAULT_TAILSCALE_DERPMAP_URL = DEFAULT_TAILCAT_DERPMAP_URL;
 
 const DERP_CACHE_TTL_MS = 30 * 60_000;
 const DERP_PROBE_TIMEOUT_MS = 2_000;
@@ -169,11 +170,31 @@ async function ensureDerpMapLoopbackServer(): Promise<string> {
   return url;
 }
 
+export function isAsarPath(filePath: string): boolean {
+  return /(?:^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i.test(filePath);
+}
+
 /**
- * Resolves a DERP map URL for WASM.
+ * Returns the full DERP map URL for WASM clients, status probes, and hosts
+ * that already have a pinned `RegionID` in their persisted private key.
+ */
+export function resolveWasmFullDerpMapUrl(
+  customDerpMapUrl?: string | null,
+): string {
+  return customDerpMapUrl || DEFAULT_TAILCAT_DERPMAP_URL;
+}
+
+/**
+ * Resolves a single-region optimal DERP map URL for initial WASM host region
+ * selection (when no pinned `RegionID` exists yet).
+ *
+ * Never use this for clients, status probes, or hosts with a valid persisted
+ * `RegionID`, because filtering to one region breaks cross-region dialing and
+ * causes `Expand` to fail when a host's persisted region differs from the
+ * lowest-latency probe result.
  *
  * Since Go's `js/wasm` build stubs `PickBestRegion` (no raw UDP STUN), when no
- * custom `derpMapUrl` is configured we probe Tailscale's default DERP regions
+ * custom `derpMapUrl` is configured we probe Tailcat's default DERP regions
  * over HTTPS `/generate_204` and serve a cached single-region map on loopback
  * so hosts pin to their lowest-latency region. Falls back cleanly to the
  * upstream URL on any failure.
@@ -203,11 +224,11 @@ export async function resolveWasmDerpMapUrl(
       timer.unref?.();
       let map: DerpMap;
       try {
-        const res = await fetchFn(DEFAULT_TAILSCALE_DERPMAP_URL, {
+        const res = await fetchFn(DEFAULT_TAILCAT_DERPMAP_URL, {
           signal: controller.signal,
         });
         if (!res.ok) {
-          return DEFAULT_TAILSCALE_DERPMAP_URL;
+          return DEFAULT_TAILCAT_DERPMAP_URL;
         }
         map = (await res.json()) as DerpMap;
       } finally {
@@ -218,7 +239,7 @@ export async function resolveWasmDerpMapUrl(
         (r) => r && !r.Avoid && Array.isArray(r.Nodes) && r.Nodes.length > 0,
       );
       if (regions.length === 0) {
-        return DEFAULT_TAILSCALE_DERPMAP_URL;
+        return DEFAULT_TAILCAT_DERPMAP_URL;
       }
 
       const probes = await Promise.all(
@@ -229,7 +250,7 @@ export async function resolveWasmDerpMapUrl(
         .sort((a, b) => a.latencyMs - b.latencyMs)[0];
 
       if (!best) {
-        return DEFAULT_TAILSCALE_DERPMAP_URL;
+        return DEFAULT_TAILCAT_DERPMAP_URL;
       }
 
       const filtered: DerpMap = {
@@ -247,7 +268,7 @@ export async function resolveWasmDerpMapUrl(
       });
       return loopbackUrl;
     } catch {
-      return DEFAULT_TAILSCALE_DERPMAP_URL;
+      return DEFAULT_TAILCAT_DERPMAP_URL;
     } finally {
       derpSelectionInFlight = null;
     }
@@ -274,6 +295,7 @@ type PendingRpc = {
 export class TailcatWasmWorkerClient {
   private readonly worker: Worker;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly logger: ListenTogetherLogger;
   private nextId = 1;
   private closed = false;
 
@@ -281,15 +303,28 @@ export class TailcatWasmWorkerClient {
     assets: TailcatWasmAssets,
     workerPath: string,
     workerFactory?: WasmWorkerFactory,
+    logger: ListenTogetherLogger = noopLogger,
   ) {
-    this.worker = workerFactory
-      ? workerFactory(workerPath, assets)
-      : new Worker(workerPath, {
-          workerData: {
-            wasmPath: assets.wasmPath,
-            wasmExecPath: assets.wasmExecPath,
-          },
-        });
+    this.logger = logger;
+    if (workerFactory) {
+      this.worker = workerFactory(workerPath, assets);
+    } else if (isAsarPath(workerPath)) {
+      const workerSource = fs.readFileSync(workerPath, "utf8");
+      this.worker = new Worker(workerSource, {
+        eval: true,
+        workerData: {
+          wasmPath: assets.wasmPath,
+          wasmExecPath: assets.wasmExecPath,
+        },
+      });
+    } else {
+      this.worker = new Worker(workerPath, {
+        workerData: {
+          wasmPath: assets.wasmPath,
+          wasmExecPath: assets.wasmExecPath,
+        },
+      });
+    }
 
     this.worker.on(
       "message",
@@ -299,7 +334,25 @@ export class TailcatWasmWorkerClient {
         result?: unknown;
         error?: string;
         type?: string;
+        level?: string;
+        message?: string;
       }) => {
+        if (msg.type === "log") {
+          const safeMessage = redactInviteUrl(msg.message || "Tailcat WASM log");
+          const ctx =
+            typeof msg.error === "string" && msg.error.length > 0
+              ? { error: redactInviteUrl(msg.error) }
+              : undefined;
+          const level =
+            msg.level === "debug" ||
+            msg.level === "info" ||
+            msg.level === "warn" ||
+            msg.level === "error"
+              ? msg.level
+              : "debug";
+          this.logger[level]?.(safeMessage, ctx);
+          return;
+        }
         if (msg.type === "fatal") {
           this.failAll(new Error(msg.error || "Tailcat WASM worker fatal error"));
           void this.terminate();
@@ -447,10 +500,11 @@ export class WasmTailcatProbePool {
     this.maxProbesPerWorker =
       options.maxProbesPerWorker ?? MAX_PROBES_PER_WORKER;
     this.idleRecycleMs = options.idleRecycleMs ?? PROBE_WORKER_IDLE_MS;
+    this.logger = options.logger ?? noopLogger;
     this.createClient =
       options.createClient ??
-      ((assets, workerPath) => new TailcatWasmWorkerClient(assets, workerPath));
-    this.logger = options.logger ?? noopLogger;
+      ((assets, workerPath) =>
+        new TailcatWasmWorkerClient(assets, workerPath, undefined, this.logger));
   }
 
   public getStats(): {

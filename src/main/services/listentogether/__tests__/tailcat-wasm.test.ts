@@ -1,10 +1,15 @@
+import { EventEmitter } from "node:events";
 import path from "node:path";
+import type { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_TAILCAT_DERPMAP_URL,
   DEFAULT_TAILSCALE_DERPMAP_URL,
   disposeTailcatWasmRuntime,
+  isAsarPath,
   resolveTailcatWasmAssets,
   resolveWasmDerpMapUrl,
+  resolveWasmFullDerpMapUrl,
   TailcatWasmWorkerClient,
   WasmTailcatProbePool,
 } from "../transport/tailcat-wasm";
@@ -151,6 +156,15 @@ describe("tailcat-wasm", () => {
   });
 
   describe("resolveWasmDerpMapUrl", () => {
+    it("uses https://tailcat.dev/derpmap.json as default DERP map URL", () => {
+      expect(DEFAULT_TAILCAT_DERPMAP_URL).toBe("https://tailcat.dev/derpmap.json");
+      expect(DEFAULT_TAILSCALE_DERPMAP_URL).toBe(DEFAULT_TAILCAT_DERPMAP_URL);
+      expect(resolveWasmFullDerpMapUrl()).toBe("https://tailcat.dev/derpmap.json");
+      expect(resolveWasmFullDerpMapUrl("https://custom.example/derp.json")).toBe(
+        "https://custom.example/derp.json",
+      );
+    });
+
     it("returns custom derpMapUrl unchanged", async () => {
       const url = await resolveWasmDerpMapUrl("https://derp.example.com/map.json");
       expect(url).toBe("https://derp.example.com/map.json");
@@ -159,29 +173,29 @@ describe("tailcat-wasm", () => {
     it("selects fastest region and serves filtered single-region DERP map on loopback", async () => {
       const mockMap = {
         Regions: {
-          "1": {
-            RegionID: 1,
+          "301": {
+            RegionID: 301,
             RegionCode: "nyc",
-            Nodes: [{ HostName: "derp1.example.com" }],
+            Nodes: [{ HostName: "derp301.example.com" }],
           },
-          "2": {
-            RegionID: 2,
+          "302": {
+            RegionID: 302,
             RegionCode: "fra",
-            Nodes: [{ HostName: "derp2.example.com" }],
+            Nodes: [{ HostName: "derp302.example.com" }],
           },
         },
       };
 
       const fakeFetch = vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
-        if (url === DEFAULT_TAILSCALE_DERPMAP_URL) {
+        if (url === DEFAULT_TAILCAT_DERPMAP_URL) {
           return new Response(JSON.stringify(mockMap), { status: 200 });
         }
-        if (url.includes("derp1.example.com")) {
+        if (url.includes("derp301.example.com")) {
           await new Promise((r) => setTimeout(r, 60));
           return new Response(null, { status: 204 });
         }
-        if (url.includes("derp2.example.com")) {
+        if (url.includes("derp302.example.com")) {
           return new Response(null, { status: 204 });
         }
         return new Response(null, { status: 500 });
@@ -193,17 +207,79 @@ describe("tailcat-wasm", () => {
       const served = (await (await fetch(resolvedUrl)).json()) as {
         Regions: Record<string, { RegionID: number; RegionCode: string }>;
       };
-      expect(Object.keys(served.Regions)).toEqual(["2"]);
-      expect(served.Regions["2"].RegionCode).toBe("fra");
+      expect(Object.keys(served.Regions)).toEqual(["302"]);
+      expect(served.Regions["302"].RegionCode).toBe("fra");
     });
 
-    it("falls back to DEFAULT_TAILSCALE_DERPMAP_URL when fetch fails", async () => {
+    it("falls back to DEFAULT_TAILCAT_DERPMAP_URL when fetch fails", async () => {
       const fakeFetch = vi.fn(async () => {
         throw new Error("network down");
       }) as unknown as typeof fetch;
 
       const resolvedUrl = await resolveWasmDerpMapUrl(null, undefined, fakeFetch);
-      expect(resolvedUrl).toBe(DEFAULT_TAILSCALE_DERPMAP_URL);
+      expect(resolvedUrl).toBe(DEFAULT_TAILCAT_DERPMAP_URL);
+    });
+  });
+
+  describe("isAsarPath", () => {
+    it("detects ASAR archive paths across platforms", () => {
+      expect(
+        isAsarPath("/opt/ytmd/resources/app.asar/.vite/main/tailcat-wasm-worker.cjs"),
+      ).toBe(true);
+      expect(
+        isAsarPath(
+          "C:\\Program Files\\YTMDesktop\\resources\\app.asar\\.vite\\main\\tailcat-wasm-worker.cjs",
+        ),
+      ).toBe(true);
+      expect(
+        isAsarPath("/Applications/YTMDesktop.app/Contents/Resources/app.asar"),
+      ).toBe(true);
+      expect(isAsarPath("/workspace/ytmd/.vite/main/tailcat-wasm-worker.cjs")).toBe(
+        false,
+      );
+      expect(
+        isAsarPath("/opt/ytmd/resources/app.asar.unpacked/tailcat-wasm-worker.cjs"),
+      ).toBe(false);
+    });
+  });
+
+  describe("TailcatWasmWorkerClient log forwarding", () => {
+    it("forwards worker log messages to logger with sensitive tokens redacted", async () => {
+      const fakeWorker = new EventEmitter() as Worker &
+        EventEmitter & {
+          postMessage: ReturnType<typeof vi.fn>;
+          terminate: ReturnType<typeof vi.fn>;
+        };
+      fakeWorker.postMessage = vi.fn();
+      fakeWorker.terminate = vi.fn().mockResolvedValue(0);
+
+      const logger = {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      };
+
+      const client = new TailcatWasmWorkerClient(
+        { wasmPath: "/a/tailcat.wasm.gz", wasmExecPath: "/a/wasm_exec.js" },
+        "/a/tailcat-wasm-worker.cjs",
+        () => fakeWorker,
+        logger,
+      );
+
+      fakeWorker.emit("message", {
+        type: "log",
+        level: "warn",
+        message: "Tailcat WASM dial failed for tcSecretAddr1234567890",
+        error: "invite ytmd://l/SECRET_INVITE_PAYLOAD region 301 missing",
+      });
+
+      expect(logger.warn).toHaveBeenCalledWith(
+        "Tailcat WASM dial failed for tc[REDACTED]",
+        { error: "invite ytmd://l/[redacted] region 301 missing" },
+      );
+
+      await client.terminate();
     });
   });
 });

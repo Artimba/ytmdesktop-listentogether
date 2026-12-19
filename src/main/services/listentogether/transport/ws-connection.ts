@@ -23,6 +23,14 @@ export function createTransportConnection(
   const messageHandlers = new Set<(data: Buffer) => void>();
   const closeHandlers = new Set<(code: number, reason: string) => void>();
   const errorHandlers = new Set<(error: Error) => void>();
+  let onCloseCalled = false;
+  let closeFallbackTimer: NodeJS.Timeout | null = null;
+
+  const invokeOnClose = () => {
+    if (onCloseCalled) return;
+    onCloseCalled = true;
+    options.onClose?.();
+  };
 
   const emitError = (err: Error) => {
     for (const handler of errorHandlers) {
@@ -38,7 +46,11 @@ export function createTransportConnection(
   });
 
   ws.on("close", (code: number, reason: Buffer) => {
-    options.onClose?.();
+    if (closeFallbackTimer) {
+      clearTimeout(closeFallbackTimer);
+      closeFallbackTimer = null;
+    }
+    invokeOnClose();
     const reasonStr = reason.toString("utf8");
     for (const handler of closeHandlers) {
       handler(code, reasonStr);
@@ -64,18 +76,32 @@ export function createTransportConnection(
       ws.send(data);
     },
     close(code?: number, reason?: string) {
-      options.onClose?.();
-      if (
-        ws.readyState === WebSocket.CLOSING ||
-        ws.readyState === WebSocket.CLOSED
-      ) {
+      if (ws.readyState === WebSocket.CLOSED) {
+        invokeOnClose();
         return;
       }
       if (ws.readyState === WebSocket.CONNECTING) {
         ws.terminate();
+        invokeOnClose();
         return;
       }
-      ws.close(code, reason);
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(code, reason);
+      }
+      if (!closeFallbackTimer) {
+        closeFallbackTimer = setTimeout(() => {
+          closeFallbackTimer = null;
+          if (ws.readyState !== WebSocket.CLOSED) {
+            try {
+              ws.terminate();
+            } catch {
+              // ignore
+            }
+          }
+          invokeOnClose();
+        }, 1_500);
+        closeFallbackTimer.unref?.();
+      }
     },
     onMessage(handler) {
       messageHandlers.add(handler);

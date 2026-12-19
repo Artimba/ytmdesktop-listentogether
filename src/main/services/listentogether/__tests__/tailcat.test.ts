@@ -19,7 +19,12 @@ import {
   signInviteEnvelope,
   verifyInviteEnvelope,
 } from "../crypto";
+import { ListenTogetherPersistence } from "../persistence";
 import {
+  clearPersistedKeyRegionId,
+  extractPersistedKeyRegionId,
+  extractRegionIdFromTcAddress,
+  isUnpinnedTcAddress,
   probeTailcatRoomStatus,
   raceTransports,
   resolveTailcatBinary,
@@ -686,6 +691,146 @@ describe("tailcat transport & sidecar", () => {
         expect(probeRes).toEqual({ online: false });
         expect(spawnSpy).not.toHaveBeenCalled();
       }
+    });
+  });
+
+  describe("Tailcat persisted key & CBOR region helpers", () => {
+    it("extracts and clears RegionID in persisted host private key JSON", () => {
+      const valid = JSON.stringify({
+        Private: "privkey:0000",
+        Public: { RegionID: 301 },
+      });
+      expect(extractPersistedKeyRegionId(valid)).toBe(301);
+      expect(extractPersistedKeyRegionId(JSON.stringify({ Public: { RegionID: -1 } }))).toBe(-1);
+      expect(extractPersistedKeyRegionId(undefined)).toBeNull();
+      expect(extractPersistedKeyRegionId("not-json")).toBeNull();
+      expect(extractPersistedKeyRegionId(JSON.stringify({ Public: { RegionID: "301" } }))).toBeNull();
+
+      const cleared = clearPersistedKeyRegionId(valid);
+      expect(cleared).not.toBeNull();
+      expect(JSON.parse(cleared!)).toEqual({
+        Private: "privkey:0000",
+        Public: { RegionID: -1 },
+      });
+      expect(clearPersistedKeyRegionId("not-json")).toBeNull();
+      expect(clearPersistedKeyRegionId(JSON.stringify({ Private: "x" }))).toBeNull();
+    });
+
+    it("decodes positive RegionID from synthetic CBOR tc addresses without false-matching key bytes", () => {
+      // Synthetic 32-byte payload containing literal bytes for text "i" + uint 99 (0x61, 0x69, 0x18, 0x63)
+      const decoyKey = Buffer.alloc(32, 0xaa);
+      decoyKey[4] = 0x61; // text(1)
+      decoyKey[5] = 0x69; // "i"
+      decoyKey[6] = 0x18; // uint8
+      decoyKey[7] = 0x63; // 99
+
+      const encodeTc = (regionCbor: Buffer) => {
+        const cbor = Buffer.concat([
+          Buffer.from([0xa2]), // map(2)
+          Buffer.from([0x61, 0x70]), // "p"
+          Buffer.from([0x58, 0x20]), // bytes(32)
+          decoyKey,
+          Buffer.from([0x61, 0x69]), // "i"
+          regionCbor,
+        ]);
+        return `tc${cbor.toString("base64url")}`;
+      };
+
+      // 2-byte uint16: RegionID 301 (0x012d)
+      expect(extractRegionIdFromTcAddress(encodeTc(Buffer.from([0x19, 0x01, 0x2d])))).toBe(301);
+      // Inline uint: RegionID 5
+      expect(extractRegionIdFromTcAddress(encodeTc(Buffer.from([0x05])))).toBe(5);
+      // Negative int: RegionID -1 (0x20)
+      expect(extractRegionIdFromTcAddress(encodeTc(Buffer.from([0x20])))).toBeNull();
+      // Malformed / non-tc / truncated
+      expect(extractRegionIdFromTcAddress("not-a-tc-addr")).toBeNull();
+      expect(extractRegionIdFromTcAddress("tc!!!")).toBeNull();
+      expect(extractRegionIdFromTcAddress("tc")).toBeNull();
+      expect(extractRegionIdFromTcAddress("tc" + Buffer.from([0xa2, 0x61, 0x69]).toString("base64url"))).toBeNull();
+
+      // isUnpinnedTcAddress: true only for explicit RegionID <= 0
+      const tcRegion301 = encodeTc(Buffer.from([0x19, 0x01, 0x2d]));
+      const tcRegion0 = encodeTc(Buffer.from([0x00]));
+      const tcRegionMinus1 = encodeTc(Buffer.from([0x20]));
+      expect(isUnpinnedTcAddress(tcRegionMinus1)).toBe(true);
+      expect(isUnpinnedTcAddress(tcRegion0)).toBe(true);
+      expect(isUnpinnedTcAddress(tcRegion301)).toBe(false);
+      expect(isUnpinnedTcAddress("tcValidCapabilityAddress12345")).toBe(false);
+      expect(isUnpinnedTcAddress("not-a-tc-addr")).toBe(false);
+      expect(isUnpinnedTcAddress("tc!!!")).toBe(false);
+    });
+
+    it("prevents an unpinned tcAddress from overwriting a pinned friend address in persistence", () => {
+      const encodeTc = (regionCbor: Buffer) => {
+        const cbor = Buffer.concat([
+          Buffer.from([0xa2]), // map(2)
+          Buffer.from([0x61, 0x70]), // "p"
+          Buffer.from([0x58, 0x20]), // bytes(32)
+          Buffer.alloc(32, 0x11),
+          Buffer.from([0x61, 0x69]), // "i"
+          regionCbor,
+        ]);
+        return `tc${cbor.toString("base64url")}`;
+      };
+
+      const tcPinned301 = encodeTc(Buffer.from([0x19, 0x01, 0x2d]));
+      const tcUnpinned = encodeTc(Buffer.from([0x20])); // -1
+
+      const store = new Map<string, unknown>();
+      const fakeConfigStore = {
+        get: (key: string) => store.get(key),
+        set: (key: string, val: unknown) => {
+          store.set(key, val);
+        },
+      };
+
+      const persistence = new ListenTogetherPersistence({
+        configStore: fakeConfigStore as never,
+        logger: createSpyLogger().logger,
+        nowMs: () => 1000,
+        wallNowMs: () => 1000,
+      });
+
+      // Seed friend with pinned RegionID 301
+      persistence.upsertFriend({
+        pubKeyB64: "friend-pub-1",
+        displayName: "FriendOld",
+        tcAddress: tcPinned301,
+        tcPort: 47820,
+      });
+
+      // Unpinned (-1) update must NOT overwrite pinned tcAddress/tcPort, though displayName still updates
+      persistence.upsertFriend({
+        pubKeyB64: "friend-pub-1",
+        displayName: "FriendNew",
+        tcAddress: tcUnpinned,
+        tcPort: 49999,
+      });
+      expect(persistence.friends[0]).toMatchObject({
+        pubKeyB64: "friend-pub-1",
+        displayName: "FriendNew",
+        tcAddress: tcPinned301,
+        tcPort: 47820,
+      });
+
+      // Seed a second friend with unpinned (-1), then confirm a pinned 301 address DOES overwrite it
+      persistence.upsertFriend({
+        pubKeyB64: "friend-pub-2",
+        displayName: "FriendTwo",
+        tcAddress: tcUnpinned,
+        tcPort: 47820,
+      });
+      persistence.upsertFriend({
+        pubKeyB64: "friend-pub-2",
+        displayName: "FriendTwo",
+        tcAddress: tcPinned301,
+        tcPort: 47821,
+      });
+      expect(persistence.friends[0]).toMatchObject({
+        pubKeyB64: "friend-pub-2",
+        tcAddress: tcPinned301,
+        tcPort: 47821,
+      });
     });
   });
 });

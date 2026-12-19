@@ -326,6 +326,7 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
     for (const id of Array.from(activeForwards.keys())) {
       stopForwardById(id);
     }
+    await new Promise<void>((resolve) => setTimeout(resolve, 250));
     return { ok: true };
   }
 
@@ -401,7 +402,13 @@ async function handleRequest(req: WorkerRequest): Promise<unknown> {
           bridgeTcpAndWasmConn(socket, wasmConn, closers);
           socket.resume();
         })
-        .catch(() => {
+        .catch((err) => {
+          port.postMessage({
+            type: "log",
+            level: "warn",
+            message: "Tailcat WASM dial failed",
+            error: err instanceof Error ? err.message : String(err),
+          });
           if (!socket.destroyed) {
             socket.destroy();
           }

@@ -1,0 +1,8 @@
+{
+  "goVersion": "go version go1.27.5-X:nodwarf5 linux/amd64",
+  "rawBytes": 28192457,
+  "gzipBytes": 6475588,
+  "rawSha256": "5e136d7046ba930c58d4e89240aa7d21c4ef4c2b0e3af68d45654155968de686",
+  "gzipSha256": "0160ce97dbf9855d562ebadb264505522a8e8a8bdad5df3eec31e77b8df22cb0",
+  "wasmExecSha256": "0c949f4996f9a89698e4b5c586de32249c3b69b7baadb64d220073cc04acba14"
+}

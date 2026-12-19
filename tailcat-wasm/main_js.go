@@ -15,6 +15,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall/js"
@@ -86,8 +87,11 @@ func tailcatListen(this js.Value, args []js.Value) any {
 		if err := ci.Expand(ctx, tailcat.ExpandForServer, tailcat.DERPMapURL(derpMapURL)); err != nil {
 			return nil, fmt.Errorf("Expand: %w", err)
 		}
+		if len(ci.Region) == 0 {
+			return nil, errors.New("Expand returned no DERP regions")
+		}
 		reg := ci.Region[0]
-		if keyJSON == "" {
+		if pk.Public.RegionID <= 0 {
 			pk.Public.RegionID = reg.RegionID
 		}
 		addr := pk.Public.Addr()
@@ -116,8 +120,10 @@ func tailcatListen(this js.Value, args []js.Value) any {
 		var closeFn js.Func
 		closeFn = js.FuncOf(func(this js.Value, args []js.Value) any {
 			closeOnce.Do(func() {
-				srv.Close()
-				go closeFn.Release()
+				go func() {
+					srv.Close()
+					closeFn.Release()
+				}()
 			})
 			return nil
 		})
@@ -192,15 +198,34 @@ func tailcatDial(this js.Value, args []js.Value) any {
 }
 
 func pingUntil(ctx context.Context, cl *tailcat.Client) error {
+	var lastErr error
 	for {
+		attemptStart := time.Now()
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err := cl.Ping(pctx)
 		cancel()
 		if err == nil {
 			return nil
 		}
+		lastErr = err
 		if ctx.Err() != nil {
+			return fmt.Errorf("ping: %w (last error: %v)", ctx.Err(), lastErr)
+		}
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "not found in derp map") ||
+			strings.Contains(lower, "unknown region") ||
+			strings.Contains(lower, "invalid tailcat address") ||
+			strings.Contains(lower, "parsing") {
 			return fmt.Errorf("ping: %w", err)
+		}
+		if wait := 250*time.Millisecond - time.Since(attemptStart); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return fmt.Errorf("ping: %w (last error: %v)", ctx.Err(), lastErr)
+			case <-timer.C:
+			}
 		}
 	}
 }
@@ -284,14 +309,17 @@ func makeJSConn(c net.Conn, port uint16, onClose func()) js.Value {
 	closeFn = js.FuncOf(func(this js.Value, args []js.Value) any {
 		closeOnce.Do(func() {
 			closed.Store(true)
-			_ = c.Close()
-			if onClose != nil {
-				onClose()
-			}
 			bufMu.Lock()
 			buf = nil
 			bufMu.Unlock()
 			go func() {
+				_ = c.Close()
+				if onClose != nil {
+					// Allow gVisor netstack / WireGuard / DERP to transmit the queued
+					// TCP FIN before tearing down the underlying tailcat client.
+					time.Sleep(150 * time.Millisecond)
+					onClose()
+				}
 				readFn.Release()
 				writeFn.Release()
 				closeWriteFn.Release()

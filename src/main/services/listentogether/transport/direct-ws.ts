@@ -812,8 +812,20 @@ export class DirectWsHost {
     if (this.wss) {
       const wss = this.wss;
       this.wss = null;
+      for (const client of wss.clients) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+      }
       await new Promise<void>((resolve) => {
-        wss.close(() => resolve());
+        const timer = setTimeout(resolve, 1_000);
+        timer.unref?.();
+        wss.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
       });
     }
 
@@ -821,8 +833,14 @@ export class DirectWsHost {
       const server = this.httpServer;
       this.httpServer = null;
       server.closeIdleConnections?.();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => {
-        server.close(() => resolve());
+        const timer = setTimeout(resolve, 1_000);
+        timer.unref?.();
+        server.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
       });
     }
 

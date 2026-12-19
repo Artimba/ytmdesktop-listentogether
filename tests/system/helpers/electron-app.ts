@@ -23,6 +23,12 @@ export interface YtmdE2EInstance {
   listenTogetherPage: Page;
 }
 
+export interface LaunchYtmdOptions {
+  userDataDir?: string;
+  env?: Record<string, string | undefined>;
+  seedTailcatPrivateKey?: Record<string, unknown>;
+}
+
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const PKG_VERSION: string = JSON.parse(
   fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
@@ -82,29 +88,53 @@ async function waitForPageByUrl(
   );
 }
 
-export async function launchYtmdInstance(): Promise<YtmdE2EInstance> {
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ytmd-e2e-"));
+export async function launchYtmdInstance(
+  options: LaunchYtmdOptions = {},
+): Promise<YtmdE2EInstance> {
+  const userDataDir =
+    options.userDataDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "ytmd-e2e-"));
+  fs.mkdirSync(userDataDir, { recursive: true });
   // Suppress v1ConfigMigration first-run modal dialog on clean temp profiles
-  fs.writeFileSync(path.join(userDataDir, ".first-run"), "");
-  // Pre-seed config.json to suppress Changelog modal and disable EnhancedMediaService
-  // to avoid MPRIS2 D-Bus ZBus(NameTaken) crashes when running multiple instances in E2E.
-  fs.writeFileSync(
-    path.join(userDataDir, "config.json"),
-    JSON.stringify({
-      metadata: {
-        version: 1,
-        appVersion: PKG_VERSION,
-      },
-      integrations: {
-        companionServerEnabled: false,
-        companionServerAuthTokens: null,
-        companionServerCORSWildcardEnabled: true,
-        discordPresenceEnabled: false,
-        lastFMEnabled: false,
-        enhancedMediaServiceEnabled: false,
-      },
-    }),
-  );
+  const firstRunPath = path.join(userDataDir, ".first-run");
+  if (!fs.existsSync(firstRunPath)) {
+    fs.writeFileSync(firstRunPath, "");
+  }
+  // Pre-seed config.json only when absent so restarts preserve persisted friends/identity.
+  const configPath = path.join(userDataDir, "config.json");
+  if (!fs.existsSync(configPath)) {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        metadata: {
+          version: 1,
+          appVersion: PKG_VERSION,
+        },
+        integrations: {
+          companionServerEnabled: false,
+          companionServerAuthTokens: null,
+          companionServerCORSWildcardEnabled: true,
+          discordPresenceEnabled: false,
+          lastFMEnabled: false,
+          enhancedMediaServiceEnabled: false,
+        },
+      }),
+    );
+  }
+  if (options.seedTailcatPrivateKey) {
+    const stateDir = path.join(userDataDir, "listentogether-tailcat-state");
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const keyPath = path.join(stateDir, "host.private.json");
+    fs.writeFileSync(
+      keyPath,
+      `${JSON.stringify(options.seedTailcatPrivateKey, null, 2)}\n`,
+      { encoding: "utf8", mode: 0o600 },
+    );
+    try {
+      fs.chmodSync(keyPath, 0o600);
+    } catch {
+      // Ignore chmod failures on non-POSIX filesystems
+    }
+  }
   const config = getLaunchConfig();
 
   const env: Record<string, string> = {};
@@ -117,6 +147,15 @@ export async function launchYtmdInstance(): Promise<YtmdE2EInstance> {
   delete env.ELECTRON_NO_ATTACH_CONSOLE;
   if (config.display) {
     env.DISPLAY = config.display;
+  }
+  if (options.env) {
+    for (const [key, value] of Object.entries(options.env)) {
+      if (value === undefined) {
+        delete env[key];
+      } else {
+        env[key] = value;
+      }
+    }
   }
   env.YTMD_TEST_USER_DATA_DIR = userDataDir;
   env.YTMD_E2E_MODE = "1";
@@ -167,6 +206,7 @@ export async function launchYtmdInstance(): Promise<YtmdE2EInstance> {
 
 export async function closeYtmdInstance(
   instance: YtmdE2EInstance | undefined,
+  options?: { preserveUserDataDir?: boolean },
 ): Promise<void> {
   if (!instance) return;
   const withTimeout = async <T>(promise: Promise<T>, ms: number): Promise<T | undefined> => {
@@ -224,11 +264,27 @@ export async function closeYtmdInstance(
   } catch {
     forceKillProcessTree();
   }
-  try {
-    fs.rmSync(instance.userDataDir, { recursive: true, force: true });
-  } catch {
-    // Ignore cleanup errors
+  if (!options?.preserveUserDataDir) {
+    try {
+      fs.rmSync(instance.userDataDir, { recursive: true, force: true });
+    } catch {
+      // Ignore cleanup errors
+    }
   }
+}
+
+export async function getTailcatEndpoint(
+  instance: YtmdE2EInstance,
+): Promise<{ address: string | null; port: number | null }> {
+  return instance.electronApp.evaluate(() => {
+    const ctx = (globalThis as any).__ytmdE2E;
+    return (
+      ctx?.listenTogetherService?.activeRole?.getTailcatEndpoint?.() ?? {
+        address: null,
+        port: null,
+      }
+    );
+  });
 }
 
 export async function getListenTogetherState(instance: YtmdE2EInstance) {
