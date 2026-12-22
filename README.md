@@ -1,3 +1,4 @@
+Hey in my effort to move tailcat to web assembly so windows would stop freaking out about the binary I broke the shit out of this. Pending fix. 
 # Ibis Fork Ramblings and Why this Exists
 Heya, I had a desire to build out a robust, self-host capable listen together feature for YTM for a while now, and used YTMDesktop as a base for it. It uses [Tailcat](https://github.com/tailscale/tailcat) to act as the networking backend. If you haven't heard of Tailcat before, its Tailscale without the need for a Tailscale account and setup. It should just work out of the box. If you wanna throw up your own relays or IP it should support that too, but haven't tested it myself yet.
 
